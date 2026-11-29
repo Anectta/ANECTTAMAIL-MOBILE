@@ -56,6 +56,8 @@ interface Props {
   /** Remetente na lista de importantes dos avisos. */
   senderImportant: boolean;
   onToggleImportant: () => void;
+  /** Com mais de uma conta: qual recebeu este e-mail (e a cor dela). */
+  accountTag?: { email: string; color?: string };
   notify: (msg: string) => void;
   onBack: () => void;
   onLoaded: (uid: number, patch: Partial<MessageHeader>) => void;
@@ -364,6 +366,14 @@ export const ReaderScreen: React.FC<Props> = (p) => {
               <p className="text-xs text-text-muted truncate">{header.from.email}</p>
               {recipients.length > 0 && (
                 <p className="text-xs text-text-muted truncate mt-0.5">Para: {formatAddressList(recipients)}</p>
+              )}
+              {p.accountTag && (
+                <p className="inline-flex items-center gap-1.5 mt-1 px-2 py-0.5 rounded-full bg-bg-card border border-border-subtle text-[11px] text-text-secondary max-w-full">
+                  {p.accountTag.color && (
+                    <span aria-hidden className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: p.accountTag.color }} />
+                  )}
+                  <span className="truncate">Conta: {p.accountTag.email}</span>
+                </p>
               )}
             </div>
             <span className="text-[11px] text-text-muted shrink-0 text-right">{formatFullDate(header.date)}</span>

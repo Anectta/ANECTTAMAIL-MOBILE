@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   FolderInput,
+  Layers,
   Mail,
   MailOpen,
   Menu,
@@ -27,13 +28,23 @@ import { isDemoMode } from '@/native/anecttaMail';
 import type { MailAccount, MailFolderInfo, MessageHeader, ServerSearch } from '@/types/mail';
 import { QUICK_FILTERS, filterHeaders, serverSearchFor, type QuickFilter } from '@/utils/filters';
 import { displayName, formatListDate } from '@/utils/format';
+import { msgKey } from '@/utils/mailboxModel';
 import type { AppPrefs } from '@/utils/prefs';
 import { effectiveSwipe, type EffectiveSwipe } from '@/utils/swipe';
 
 interface Props {
   accounts: MailAccount[];
+  /** Conta ativa (a das pastas no menu e a usada ao escrever um e-mail novo). */
   account: MailAccount;
-  folders: MailFolderInfo[];
+  /** Caixa unificada: a Entrada de todas as contas juntas. */
+  unified: boolean;
+  /** Pastas da conta ativa (menu lateral). */
+  drawerFolders: MailFolderInfo[];
+  foldersFor: (accountId: string | undefined) => MailFolderInfo[];
+  /** Não lidas da Caixa de Entrada de cada conta (menu lateral). */
+  unreadByAccount: Record<string, number>;
+  /** Cor de cada conta (só na Caixa unificada). */
+  accountColorOf: (accountId: string | undefined) => string | undefined;
   currentFolder?: MailFolderInfo;
   folderPath: string;
   headers: MessageHeader[];
@@ -45,14 +56,15 @@ interface Props {
   serverTotal: number;
   serverSearching: boolean;
   prefs: AppPrefs;
-  /** A conta tem pasta de arquivo e a pasta aberta não é ela. */
-  canArchive: boolean;
+  /** A conta da mensagem tem pasta de arquivo e a mensagem não está nela. */
+  canArchiveFor: (h: MessageHeader) => boolean;
   onRefresh: () => void;
   onLoadMore: () => void;
   onServerSearch: (search: ServerSearch) => void;
   onClearServerResults: () => void;
   onSelectFolder: (path: string) => void;
   onSelectAccount: (id: string) => void;
+  onSelectUnified: () => void;
   onAddAccount: () => void;
   onOpenSettings: () => void;
   onOpen: (h: MessageHeader) => void;
@@ -86,11 +98,11 @@ export const MailboxScreen: React.FC<Props> = (p) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<QuickFilter>('all');
-  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [moveOpen, setMoveOpen] = useState(false);
 
-  const isSentLike = p.currentFolder?.role === 'sent' || p.currentFolder?.role === 'drafts';
-  const inTrash = p.currentFolder?.role === 'trash';
+  const isSentLike = !p.unified && (p.currentFolder?.role === 'sent' || p.currentFolder?.role === 'drafts');
+  const inTrash = !p.unified && p.currentFolder?.role === 'trash';
   const activeQuery = searchOpen ? query : '';
   const filtering = filter !== 'all' || activeQuery.trim() !== '';
   const serverSearch = serverSearchFor(filter, activeQuery);
@@ -101,21 +113,24 @@ export const MailboxScreen: React.FC<Props> = (p) => {
     () => filterHeaders(source, filter, p.serverResults ? '' : activeQuery),
     [source, filter, activeQuery, p.serverResults]
   );
-  const selectedList = useMemo(() => visible.filter((h) => selected.has(h.uid)), [visible, selected]);
+  const selectedList = useMemo(() => visible.filter((h) => selected.has(msgKey(h))), [visible, selected]);
   const selectionMode = selected.size > 0;
+  // "Mover" só faz sentido com mensagens de uma conta só (as pastas são de cada conta)
+  const selectionAccounts = new Set(selectedList.map((h) => h.accountId));
+  const moveAccountId = selectionAccounts.size === 1 ? selectedList[0]?.accountId : undefined;
 
   const clearSelection = () => setSelected(new Set());
 
-  // Trocar de pasta ou de conta limpa a seleção
+  // Trocar de pasta, de conta ou para a Caixa unificada limpa a seleção
   useEffect(() => {
     setSelected(new Set());
-  }, [p.folderPath, p.account.id]);
+  }, [p.folderPath, p.account.id, p.unified]);
 
   // Mensagens que saíram da lista saem também da seleção
   useEffect(() => {
     setSelected((prev) => {
       if (prev.size === 0) return prev;
-      const still = new Set(visible.filter((h) => prev.has(h.uid)).map((h) => h.uid));
+      const still = new Set(visible.map(msgKey).filter((k) => prev.has(k)));
       return still.size === prev.size ? prev : still;
     });
   }, [visible]);
@@ -149,7 +164,8 @@ export const MailboxScreen: React.FC<Props> = (p) => {
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [autoLoad, visible.length]);
+    // loadingMore: na Caixa unificada, uma carga pode não trazer nada visível ainda; observa de novo
+  }, [autoLoad, visible.length, p.loadingMore]);
 
   useBackHandler(searchOpen, () => {
     setSearchOpen(false);
@@ -162,8 +178,9 @@ export const MailboxScreen: React.FC<Props> = (p) => {
   const toggle = (h: MessageHeader) =>
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(h.uid)) next.delete(h.uid);
-      else next.add(h.uid);
+      const key = msgKey(h);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
       return next;
     });
 
@@ -183,7 +200,10 @@ export const MailboxScreen: React.FC<Props> = (p) => {
 
   const anyUnread = selectedList.some((h) => !h.seen);
   const anyUnflagged = selectedList.some((h) => !h.flagged);
-  const title = folderLabel(p.currentFolder || { role: 'inbox', name: 'INBOX', path: 'INBOX' });
+  const anyArchivable = selectedList.some(p.canArchiveFor);
+  const title = p.unified ? 'Caixa unificada' : folderLabel(p.currentFolder || { role: 'inbox', name: 'INBOX', path: 'INBOX' });
+  const subtitle = p.unified ? `${p.accounts.length} contas` : p.account.email;
+  const unifiedUnread = Object.values(p.unreadByAccount).reduce((s, n) => s + n, 0);
   const iconBtn = 'p-2.5 rounded-xl text-text-secondary active:bg-bg-hover disabled:opacity-40';
 
   const serverButton = serverSearch && !p.serverResults && (
@@ -223,7 +243,7 @@ export const MailboxScreen: React.FC<Props> = (p) => {
             >
               <Star className={`w-5 h-5 ${anyUnflagged ? '' : 'text-amber-400 fill-amber-400'}`} />
             </button>
-            {p.canArchive && (
+            {anyArchivable && (
               <button type="button" onClick={() => batch(p.onArchive)} className={iconBtn} aria-label="Arquivar">
                 <Archive className="w-5 h-5 text-teal-400" />
               </button>
@@ -231,12 +251,18 @@ export const MailboxScreen: React.FC<Props> = (p) => {
             <button type="button" onClick={() => batch(p.onDelete)} className={iconBtn} aria-label="Excluir">
               <Trash2 className="w-5 h-5 text-rose-400" />
             </button>
-            <button type="button" onClick={() => setMoveOpen(true)} className={iconBtn} aria-label="Mover para outra pasta">
+            <button
+              type="button"
+              onClick={() => setMoveOpen(true)}
+              disabled={!moveAccountId}
+              className={iconBtn}
+              aria-label={moveAccountId ? 'Mover para outra pasta' : 'Mover: escolha mensagens de uma conta só'}
+            >
               <FolderInput className="w-5 h-5" />
             </button>
             <button
               type="button"
-              onClick={() => setSelected(new Set(visible.map((h) => h.uid)))}
+              onClick={() => setSelected(new Set(visible.map(msgKey)))}
               className={iconBtn}
               aria-label="Selecionar todas"
             >
@@ -276,7 +302,7 @@ export const MailboxScreen: React.FC<Props> = (p) => {
             </button>
             <div className="flex-1 min-w-0 px-1">
               <h1 className="text-base font-bold truncate leading-tight">{title}</h1>
-              <p className="text-[11px] text-text-muted truncate">{p.account.email}</p>
+              <p className="text-[11px] text-text-muted truncate">{subtitle}</p>
             </div>
             <button type="button" onClick={() => setSearchOpen(true)} className={iconBtn} aria-label="Buscar">
               <Search className="w-5 h-5" />
@@ -383,12 +409,14 @@ export const MailboxScreen: React.FC<Props> = (p) => {
           <ul>
             {visible.map((h) => {
               const person = isSentLike ? h.to[0] || h.from : h.from;
-              const isSelected = selected.has(h.uid);
-              const ctx = { canArchive: p.canArchive, inTrash, seen: h.seen, flagged: h.flagged };
+              const key = msgKey(h);
+              const isSelected = selected.has(key);
+              const ctx = { canArchive: p.canArchiveFor(h), inTrash, seen: h.seen, flagged: h.flagged };
+              const color = p.unified ? p.accountColorOf(h.accountId) : undefined;
               const right = effectiveSwipe(p.prefs.swipeRight, ctx);
               const left = effectiveSwipe(p.prefs.swipeLeft, ctx);
               return (
-                <li key={h.uid} className="border-b border-border-subtle">
+                <li key={key} className="border-b border-border-subtle">
                   <SwipeRow
                     right={right && swipeVisual(right, h)}
                     left={left && swipeVisual(left, h)}
@@ -397,10 +425,17 @@ export const MailboxScreen: React.FC<Props> = (p) => {
                     disabled={selectionMode}
                     selected={isSelected}
                     onSwipe={(side) => runSwipe(side === 'right' ? right : left, h)}
-                    onLongPress={() => setSelected((prev) => new Set(prev).add(h.uid))}
+                    onLongPress={() => setSelected((prev) => new Set(prev).add(key))}
                     onTap={() => (selectionMode ? toggle(h) : p.onOpen(h))}
                   >
-                    <div className="flex items-start gap-3 px-4 py-3">
+                    <div className="relative flex items-start gap-3 px-4 py-3">
+                      {color && (
+                        <span
+                          aria-hidden
+                          className="absolute left-0 top-2.5 bottom-2.5 w-1 rounded-r-full"
+                          style={{ backgroundColor: color }}
+                        />
+                      )}
                       {isSelected ? (
                         <div className="w-10 h-10 rounded-full bg-accent text-white flex items-center justify-center shrink-0" aria-hidden>
                           <Check className="w-5 h-5" />
@@ -483,8 +518,8 @@ export const MailboxScreen: React.FC<Props> = (p) => {
       {moveOpen && (
         <FolderSheet
           title={selectedList.length === 1 ? 'Mover a mensagem para' : `Mover ${selectedList.length} mensagens para`}
-          folders={p.folders}
-          exclude={p.folderPath}
+          folders={p.foldersFor(moveAccountId)}
+          exclude={selectedList[0]?.folder || p.folderPath}
           onClose={() => setMoveOpen(false)}
           onPick={(path) => {
             setMoveOpen(false);
@@ -505,23 +540,54 @@ export const MailboxScreen: React.FC<Props> = (p) => {
             </div>
 
             <div className="flex-1 overflow-y-auto py-2">
-              <p className="px-4 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">Contas</p>
-              {p.accounts.map((acc) => (
+              {p.accounts.length > 1 && (
                 <button
-                  key={acc.id}
                   type="button"
                   onClick={() => {
-                    p.onSelectAccount(acc.id);
+                    p.onSelectUnified();
                     setDrawerOpen(false);
                   }}
-                  className={`w-full flex items-center gap-3 px-4 py-2.5 text-left ${acc.id === p.account.id ? 'bg-accent-soft' : ''}`}
+                  className={`w-full flex items-center gap-3 px-4 py-3 text-left ${p.unified ? 'bg-accent-soft' : ''}`}
                 >
-                  <Avatar address={{ name: acc.displayName, email: acc.email }} size={30} />
-                  <span className={`flex-1 truncate text-sm ${acc.id === p.account.id ? 'font-bold' : 'text-text-secondary'}`}>
-                    {acc.email}
-                  </span>
+                  <Layers className="w-5 h-5 ml-1 text-brand-400" />
+                  <span className={`flex-1 truncate text-sm ${p.unified ? 'font-bold' : 'text-text-secondary'}`}>Caixa unificada</span>
+                  {unifiedUnread > 0 && (
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-accent-soft text-brand-300">{unifiedUnread}</span>
+                  )}
                 </button>
-              ))}
+              )}
+              <p className="px-4 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">Contas</p>
+              {p.accounts.map((acc) => {
+                const active = !p.unified && acc.id === p.account.id;
+                const unread = p.unreadByAccount[acc.id] || 0;
+                const color = p.accounts.length > 1 ? p.accountColorOf(acc.id) : undefined;
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() => {
+                      p.onSelectAccount(acc.id);
+                      setDrawerOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-3 px-4 py-2.5 text-left ${active ? 'bg-accent-soft' : ''}`}
+                  >
+                    <span className="relative shrink-0">
+                      <Avatar address={{ name: acc.displayName, email: acc.email }} size={30} />
+                      {color && (
+                        <span
+                          aria-hidden
+                          className="absolute -right-0.5 -bottom-0.5 w-3 h-3 rounded-full border-2 border-[color:var(--bg-sidebar)]"
+                          style={{ backgroundColor: color }}
+                        />
+                      )}
+                    </span>
+                    <span className={`flex-1 truncate text-sm ${active ? 'font-bold' : 'text-text-secondary'}`}>{acc.email}</span>
+                    {unread > 0 && (
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-accent-soft text-brand-300">{unread}</span>
+                    )}
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 onClick={() => {
@@ -534,14 +600,16 @@ export const MailboxScreen: React.FC<Props> = (p) => {
                 <span>Adicionar conta</span>
               </button>
 
-              <p className="px-4 pt-4 pb-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">Pastas</p>
-              {(p.folders.length > 0
-                ? p.folders
+              <p className="px-4 pt-4 pb-1 text-[11px] font-bold uppercase tracking-wider text-text-muted truncate">
+                {p.accounts.length > 1 ? `Pastas de ${p.account.email}` : 'Pastas'}
+              </p>
+              {(p.drawerFolders.length > 0
+                ? p.drawerFolders
                 : [{ path: 'INBOX', name: 'INBOX', role: 'inbox' as const, total: 0, unread: 0 }]
               ).map((f) => {
                 const v = FOLDER_VISUAL[f.role] || FOLDER_VISUAL.other;
                 const Icon = v.icon;
-                const active = f.path === p.folderPath;
+                const active = !p.unified && f.path === p.folderPath;
                 return (
                   <button
                     key={f.path}

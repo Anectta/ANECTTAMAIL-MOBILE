@@ -3,7 +3,7 @@ import { App as CapApp } from '@capacitor/app';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { Snackbar, Spinner, type SnackState } from '@/components/ui';
 import { runBackHandler } from '@/hooks/useBackHandler';
-import { UNDO_MS, useMailbox } from '@/hooks/useMailbox';
+import { UNDO_MS, useMailbox, type MailView } from '@/hooks/useMailbox';
 import { useOnWifi } from '@/hooks/useOnWifi';
 import { useTheme } from '@/hooks/useTheme';
 import { AnecttaMail, errorMessage, type NotificationOpened, type NotificationStatus } from '@/native/anecttaMail';
@@ -12,6 +12,7 @@ import { flushLeftovers } from '@/services/pendingActions';
 import { prefsStore } from '@/services/prefsStore';
 import type { HeaderPage, MailAccount, MessageBody, MessageHeader } from '@/types/mail';
 import { buildDraft, emptyDraft, type ComposeDraft, type ComposeMode } from '@/utils/compose';
+import { accountColor, msgKey } from '@/utils/mailboxModel';
 import {
   DEFAULT_NOTIFY,
   buildNotifyConfig,
@@ -41,14 +42,18 @@ type Screen =
  */
 export const App: React.FC = () => {
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
+  /** Conta ativa: a das pastas no menu, das Configurações e do "De" de um e-mail novo. */
   const [activeId, setActiveId] = useState<string>('');
+  /** O que a lista mostra: uma pasta da conta ativa ou a Caixa unificada. */
+  const [view, setView] = useState<MailView | null>(null);
   const [screen, setScreen] = useState<Screen>({ name: 'loading' });
   const [reading, setReading] = useState<MessageHeader | null>(null);
   const [draft, setDraft] = useState<ComposeDraft | null>(null);
   const [snack, setSnack] = useState<SnackState | null>(null);
   // O tema vem do aparelho já na abertura (as demais preferências chegam logo depois)
   const [prefs, setPrefs] = useState<AppPrefs>(() => ({ ...DEFAULT_PREFS, theme: readStoredTheme(DEFAULT_PREFS.theme) }));
-  const [signature, setSignature] = useState<MobileSignature>(DEFAULT_SIGNATURE);
+  /** Assinatura do celular de cada conta. */
+  const [signatures, setSignatures] = useState<Record<string, MobileSignature>>({});
   const [trusted, setTrusted] = useState<string[]>([]);
   const [unsubscribed, setUnsubscribed] = useState<Record<string, number>>({});
   const [notifySettings, setNotifySettings] = useState<NotifySettings>(DEFAULT_NOTIFY);
@@ -71,6 +76,14 @@ export const App: React.FC = () => {
   const closeSnack = useCallback(() => setSnack(null), []);
 
   const account = accounts.find((a) => a.id === activeId) || null;
+  const signatureFor = useCallback((id: string | undefined) => (id && signatures[id]) || DEFAULT_SIGNATURE, [signatures]);
+  const accountColorOf = useCallback(
+    (id: string | undefined) => {
+      const i = accounts.findIndex((a) => a.id === id);
+      return i >= 0 ? accountColor(i) : undefined;
+    },
+    [accounts]
+  );
 
   // A pessoa está vendo a Caixa de Entrada: esses e-mails não viram aviso, e os avisos somem.
   const onInboxLoaded = useCallback((acc: MailAccount, page: HeaderPage) => {
@@ -81,7 +94,14 @@ export const App: React.FC = () => {
     void AnecttaMail.clearNotifications({ accountId: acc.id }).catch(() => undefined);
   }, []);
 
-  const mailbox = useMailbox(screen.name === 'loading' ? null : account, notify, offerUndo, onInboxLoaded);
+  const mailbox = useMailbox({
+    accounts,
+    view: screen.name === 'loading' ? null : view,
+    notify,
+    offerUndo,
+    onInboxLoaded,
+    onFolderGone: (accountId) => setView({ kind: 'folder', accountId, path: 'INBOX' }),
+  });
 
   // Carrega as contas (migrando as da versão anterior, que guardava a senha sem criptografia).
   useEffect(() => {
@@ -91,10 +111,12 @@ export const App: React.FC = () => {
         list = await accountStore.migrateLegacy();
         if (list.length > 0) await accountStore.saveAccounts(list);
       }
-      const savedActive = await accountStore.loadActiveId();
+      const [savedActive, unified] = await Promise.all([accountStore.loadActiveId(), prefsStore.loadUnifiedView()]);
       setAccounts(list);
       if (list.length > 0) {
-        setActiveId(list.find((a) => a.id === savedActive)?.id || list[0].id);
+        const active = list.find((a) => a.id === savedActive)?.id || list[0].id;
+        setActiveId(active);
+        setView(unified && list.length > 1 ? { kind: 'unified' } : { kind: 'folder', accountId: active, path: 'INBOX' });
         setScreen({ name: 'mailbox' });
         // Ações que ficaram esperando o "Desfazer" quando o app foi fechado
         void flushLeftovers(list);
@@ -119,6 +141,18 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  // Assinaturas do celular de todas as contas
+  const accountsKey = accounts.map((a) => a.id).join(',');
+  useEffect(() => {
+    let alive = true;
+    void Promise.all(accounts.map(async (a) => [a.id, await prefsStore.loadSignature(a.id)] as const)).then((pairs) => {
+      if (alive) setSignatures(Object.fromEntries(pairs));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [accountsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Contas (sem senha), assinaturas e regras vão para o serviço de avisos em segundo plano.
   // Só depois de as preferências carregarem (senão desligaria os avisos a cada abertura).
   const ready = screen.name !== 'loading';
@@ -140,7 +174,7 @@ export const App: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [accounts, notifySettings, notifyLoaded, ready, signature]);
+  }, [accounts, notifySettings, notifyLoaded, ready, signatures]);
 
   const changeNotify = useCallback((next: NotifySettings) => {
     setNotifySettings(next);
@@ -191,16 +225,6 @@ export const App: React.FC = () => {
     };
   }, [refreshNotifyStatus]);
 
-  // Assinatura do celular da conta ativa
-  useEffect(() => {
-    if (!account) return;
-    let alive = true;
-    void prefsStore.loadSignature(account.id).then((s) => alive && setSignature(s));
-    return () => {
-      alive = false;
-    };
-  }, [account?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
   // App indo para o segundo plano: a ação que espera o "Desfazer" vai já para o servidor.
   const commitRef = useRef(mailbox.commitPending);
   commitRef.current = mailbox.commitPending;
@@ -217,11 +241,37 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  /** Abre a Caixa de Entrada de uma conta. */
   const selectAccount = useCallback((id: string) => {
     setActiveId(id);
+    setView({ kind: 'folder', accountId: id, path: 'INBOX' });
     setReading(null);
     void accountStore.saveActiveId(id);
+    void prefsStore.saveUnifiedView(false);
   }, []);
+
+  const selectFolder = useCallback(
+    (path: string) => {
+      if (!activeId) return;
+      setView({ kind: 'folder', accountId: activeId, path });
+      setReading(null);
+      void prefsStore.saveUnifiedView(false);
+    },
+    [activeId]
+  );
+
+  const selectUnified = useCallback(() => {
+    setView({ kind: 'unified' });
+    setReading(null);
+    void prefsStore.saveUnifiedView(true);
+  }, []);
+
+  // Com uma conta só, a Caixa unificada é a própria Entrada dela
+  useEffect(() => {
+    if (view?.kind === 'unified' && accounts.length < 2 && accounts[0]) {
+      setView({ kind: 'folder', accountId: accounts[0].id, path: 'INBOX' });
+    }
+  }, [view, accounts]);
 
   // Toque num aviso: abre a conta e a mensagem (assim que as contas estiverem carregadas)
   useEffect(() => {
@@ -232,19 +282,20 @@ export const App: React.FC = () => {
     if (!acc) return;
     setDraft(null);
     setScreen({ name: 'mailbox' });
-    if (acc.id !== activeId) selectAccount(acc.id);
-    else if (mailbox.folderPath !== 'INBOX') void mailbox.selectFolder('INBOX');
+    // Na Caixa unificada a mensagem também aparece; senão, abre a Entrada da conta dela
+    if (view?.kind !== 'unified') selectAccount(acc.id);
     if (!d.uid) {
       setReading(null);
       return;
     }
-    void AnecttaMail.fetchHeader({ account: acc, folder: d.folder || 'INBOX', uid: d.uid })
+    const folder = d.folder || 'INBOX';
+    void AnecttaMail.fetchHeader({ account: acc, folder, uid: d.uid })
       .then(({ header }) => {
-        if (header) setReading(header);
+        if (header) setReading({ ...header, accountId: acc.id, folder });
         else notify('Esta mensagem não está mais na Caixa de Entrada.');
       })
       .catch((err) => notify(errorMessage(err, 'Não foi possível abrir a mensagem.')));
-  }, [pendingOpen, ready, accounts, activeId, mailbox, notify, selectAccount]);
+  }, [pendingOpen, ready, accounts, view, notify, selectAccount]);
 
   const handleSaved = useCallback(
     async (saved: MailAccount) => {
@@ -272,6 +323,7 @@ export const App: React.FC = () => {
       setScreen({ name: 'mailbox' });
     } else {
       setActiveId('');
+      setView(null);
       setScreen({ name: 'setup' });
     }
   }, [account, accounts, notify, selectAccount]);
@@ -283,15 +335,16 @@ export const App: React.FC = () => {
 
   const changeSignature = useCallback(
     (sig: MobileSignature) => {
-      setSignature(sig);
-      if (account) void prefsStore.saveSignature(account.id, sig);
+      if (!activeId) return;
+      setSignatures((prev) => ({ ...prev, [activeId]: sig }));
+      void prefsStore.saveSignature(activeId, sig);
     },
-    [account]
+    [activeId]
   );
 
   const applySignatureToAll = useCallback(
     async (sig: MobileSignature) => {
-      setSignature(sig);
+      setSignatures(Object.fromEntries(accounts.map((a) => [a.id, sig])));
       await Promise.all(accounts.map((a) => prefsStore.saveSignature(a.id, sig)));
       notify('Assinatura aplicada em todas as contas deste celular.');
     },
@@ -323,12 +376,27 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  // Mensagem aberta (a versão mais nova dela, da lista) e a conta dela
+  const readingKey = reading ? msgKey(reading) : '';
+  const currentReading = reading
+    ? mailbox.serverResults?.find((h) => msgKey(h) === readingKey) || mailbox.headers.find((h) => msgKey(h) === readingKey) || reading
+    : null;
+  const readingAccount = (currentReading && accounts.find((a) => a.id === currentReading.accountId)) || account;
+  const readingFolder = currentReading?.folder || mailbox.folderPath;
+
   const openCompose = useCallback(
     (mode: Exclude<ComposeMode, 'new'>, body: MessageBody | null, lead?: string) => {
-      if (!reading || !account) return;
-      setDraft(buildDraft(mode, reading, body, account, { sig: signature, lead: lead || '', folder: mailbox.folderPath }));
+      if (!currentReading || !readingAccount) return;
+      // A resposta sai da conta que recebeu o e-mail, com a assinatura dela
+      setDraft(
+        buildDraft(mode, currentReading, body, readingAccount, {
+          sig: signatureFor(readingAccount.id),
+          lead: lead || '',
+          folder: readingFolder,
+        })
+      );
     },
-    [account, mailbox.folderPath, reading, signature]
+    [currentReading, readingAccount, readingFolder, signatureFor]
   );
 
   // Botão Voltar do Android: fecha o que estiver aberto, na ordem certa.
@@ -351,11 +419,9 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const findHeader = (uid: number) =>
-    mailbox.serverResults?.find((h) => h.uid === uid) || mailbox.headers.find((h) => h.uid === uid);
-  const currentReading = reading ? findHeader(reading.uid) || reading : null;
-  const archivePath = mailbox.folderByRole('archive');
-  const canArchive = Boolean(archivePath) && archivePath !== mailbox.folderPath;
+  const unreadByAccount = Object.fromEntries(
+    accounts.map((a) => [a.id, mailbox.foldersFor(a.id).find((f) => f.role === 'inbox')?.unread || 0])
+  );
 
   let content: React.ReactNode;
   if (screen.name === 'loading') {
@@ -383,7 +449,7 @@ export const App: React.FC = () => {
         accountCount={accounts.length}
         prefs={prefs}
         resolvedTheme={resolvedTheme}
-        signature={signature}
+        signature={signatureFor(account.id)}
         trustedCount={trusted.length}
         onChangePrefs={changePrefs}
         onChangeSignature={changeSignature}
@@ -421,7 +487,11 @@ export const App: React.FC = () => {
         <MailboxScreen
           accounts={accounts}
           account={account}
-          folders={mailbox.folders}
+          unified={mailbox.unified}
+          drawerFolders={mailbox.foldersFor(account.id)}
+          foldersFor={mailbox.foldersFor}
+          unreadByAccount={unreadByAccount}
+          accountColorOf={accountColorOf}
           currentFolder={mailbox.currentFolder}
           folderPath={mailbox.folderPath}
           headers={mailbox.headers}
@@ -433,17 +503,18 @@ export const App: React.FC = () => {
           serverTotal={mailbox.serverTotal}
           serverSearching={mailbox.serverSearching}
           prefs={prefs}
-          canArchive={canArchive}
+          canArchiveFor={mailbox.canArchiveFor}
           onRefresh={() => void mailbox.refresh()}
           onLoadMore={() => void mailbox.loadMore()}
           onServerSearch={(s) => void mailbox.searchServer(s)}
           onClearServerResults={mailbox.clearServerResults}
-          onSelectFolder={(path) => void mailbox.selectFolder(path)}
+          onSelectFolder={selectFolder}
           onSelectAccount={selectAccount}
+          onSelectUnified={selectUnified}
           onAddAccount={() => setScreen({ name: 'setup' })}
           onOpenSettings={() => setScreen({ name: 'settings' })}
           onOpen={setReading}
-          onCompose={() => setDraft(emptyDraft(signature))}
+          onCompose={() => setDraft({ ...emptyDraft(signatureFor(account.id)), accountId: account.id })}
           onSetSeen={(list, seen) => void mailbox.setSeenMany(list, seen)}
           onSetFlagged={(list, flagged) => void mailbox.setFlaggedMany(list, flagged)}
           onArchive={mailbox.archiveMany}
@@ -453,15 +524,15 @@ export const App: React.FC = () => {
           onEnableNotify={() => void enableNotifications(accounts.map((a) => a.id))}
           onDismissNotifyPrompt={() => changeNotify({ ...notifySettings, prompted: true })}
         />
-        {currentReading && (
+        {currentReading && readingAccount && (
           <div className="fixed inset-0 z-40">
             <ReaderScreen
-              account={account}
-              folderPath={mailbox.folderPath}
-              folderRole={mailbox.currentFolder?.role}
+              account={readingAccount}
+              folderPath={readingFolder}
+              folderRole={mailbox.foldersFor(readingAccount.id).find((f) => f.path === readingFolder)?.role}
               header={currentReading}
-              canArchive={canArchive}
-              signature={signature}
+              canArchive={mailbox.canArchiveFor(currentReading)}
+              signature={signatureFor(readingAccount.id)}
               autoImages={senderTrusted || (prefs.imagesOnWifi && onWifi)}
               senderTrusted={senderTrusted}
               onTrustSender={(trust) => trustSender(currentReading.from.email, trust)}
@@ -479,9 +550,12 @@ export const App: React.FC = () => {
                     : `${currentReading.from.email} não é mais um remetente importante.`
                 );
               }}
+              accountTag={
+                accounts.length > 1 ? { email: readingAccount.email, color: accountColorOf(readingAccount.id) } : undefined
+              }
               notify={notify}
               onBack={() => setReading(null)}
-              onLoaded={mailbox.patchHeader}
+              onLoaded={(_uid, patch) => mailbox.patchHeader(readingKey, patch)}
               onToggleFlag={(h) => void mailbox.toggleFlag(h)}
               onMarkUnread={(h) => {
                 void mailbox.setSeen(h, false);
@@ -496,7 +570,9 @@ export const App: React.FC = () => {
                 mailbox.remove(h);
               }}
               onCompose={openCompose}
-              onMailto={(address) => setDraft({ ...emptyDraft(signature), to: address })}
+              onMailto={(address) =>
+                setDraft({ ...emptyDraft(signatureFor(readingAccount.id)), accountId: readingAccount.id, to: address })
+              }
             />
           </div>
         )}
@@ -504,12 +580,16 @@ export const App: React.FC = () => {
     );
   }
 
+  const draftAccount = draft ? accounts.find((a) => a.id === draft.accountId) || account : null;
+
   return (
     <>
       {content}
-      {draft && account && (
+      {draft && draftAccount && (
         <ComposeScreen
-          account={account}
+          account={draftAccount}
+          accounts={accounts}
+          signatureFor={signatureFor}
           draft={draft}
           onClose={() => setDraft(null)}
           onSent={(savedToSent) => {

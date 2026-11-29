@@ -9,6 +9,7 @@ const KEYS = {
   TRUSTED_IMAGES: 'anectta_mobile_trusted_image_senders_v1',
   UNSUBSCRIBED: 'anectta_mobile_unsubscribed_v1',
   NOTIFY: 'anectta_mobile_notify_v1',
+  UNIFIED: 'anectta_mobile_unified_view_v1',
 };
 
 /** Assinatura do celular de cada conta. */
@@ -74,5 +75,14 @@ export const prefsStore = {
 
   async saveNotify(settings: NotifySettings): Promise<void> {
     await writeJson(KEYS.NOTIFY, settings);
+  },
+
+  /** O app abre na Caixa unificada (a última escolha da pessoa)? */
+  async loadUnifiedView(): Promise<boolean> {
+    return (await readJson<boolean>(KEYS.UNIFIED)) === true;
+  },
+
+  async saveUnifiedView(on: boolean): Promise<void> {
+    await writeJson(KEYS.UNIFIED, on);
   },
 };

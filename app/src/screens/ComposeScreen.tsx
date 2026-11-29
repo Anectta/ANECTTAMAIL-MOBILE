@@ -10,9 +10,14 @@ import { MAX_OUTGOING_BYTES, totalSize } from '@/utils/files';
 import { formatSize, isValidRecipient, splitRecipients } from '@/utils/format';
 import { sanitizeComposeHtml } from '@/utils/html';
 import { buildOutgoingBody, composeHtmlToText, type QuoteBlock } from '@/utils/richText';
+import { composeBody, type MobileSignature } from '@/utils/signature';
 
 interface Props {
+  /** Conta que envia (nas respostas, a que recebeu o e-mail). */
   account: MailAccount;
+  /** Todas as contas: num e-mail novo dá para escolher de qual enviar. */
+  accounts: MailAccount[];
+  signatureFor: (accountId: string) => MobileSignature;
   draft: ComposeDraft;
   onClose: () => void;
   onSent: (savedToSent: boolean) => void;
@@ -25,7 +30,10 @@ const TITLES: Record<ComposeDraft['mode'], string> = {
   forward: 'Encaminhar',
 };
 
-export const ComposeScreen: React.FC<Props> = ({ account, draft, onClose, onSent }) => {
+export const ComposeScreen: React.FC<Props> = ({ account: initialAccount, accounts, signatureFor, draft, onClose, onSent }) => {
+  const [fromId, setFromId] = useState(initialAccount.id);
+  const account = accounts.find((a) => a.id === fromId) || initialAccount;
+  const canChooseFrom = draft.mode === 'new' && accounts.length > 1;
   const [to, setTo] = useState(draft.to);
   const [cc, setCc] = useState(draft.cc);
   const [bcc, setBcc] = useState(draft.bcc);
@@ -38,9 +46,19 @@ export const ComposeScreen: React.FC<Props> = ({ account, draft, onClose, onSent
   const [picking, setPicking] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [initialHtml] = useState(() => textToHtml(draft.body));
+  const [initialHtml, setInitialHtml] = useState(() => textToHtml(draft.body));
+  const [editorKey, setEditorKey] = useState(0);
   const editorRef = useRef<RichEditorHandle>(null);
   const edited = useRef(false);
+
+  /** Trocou a conta remetente: se nada foi escrito ainda, a assinatura passa a ser a dela. */
+  const chooseFrom = (id: string) => {
+    setFromId(id);
+    if (!edited.current) {
+      setInitialHtml(textToHtml(composeBody('', signatureFor(id))));
+      setEditorKey((k) => k + 1);
+    }
+  };
 
   const total = totalSize(attachments);
   const overLimit = total > MAX_OUTGOING_BYTES;
@@ -179,7 +197,22 @@ export const ComposeScreen: React.FC<Props> = ({ account, draft, onClose, onSent
       <div className="flex-1 flex flex-col overflow-y-auto">
         <div className={row}>
           <span className="text-sm text-text-muted w-10">De</span>
-          <span className="flex-1 py-3 text-sm text-text-secondary truncate">{account.email}</span>
+          {canChooseFrom ? (
+            <select
+              value={fromId}
+              onChange={(e) => chooseFrom(e.target.value)}
+              aria-label="Enviar pela conta"
+              className="flex-1 min-w-0 py-3 bg-transparent text-sm text-text-primary focus:outline-none"
+            >
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.email}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="flex-1 py-3 text-sm text-text-secondary truncate">{account.email}</span>
+          )}
         </div>
         <div className={row}>
           <span className="text-sm text-text-muted w-10">Para</span>
@@ -222,6 +255,7 @@ export const ComposeScreen: React.FC<Props> = ({ account, draft, onClose, onSent
         </div>
 
         <RichEditor
+          key={editorKey}
           ref={editorRef}
           initialHtml={initialHtml}
           caretLine={draft.caretLine ?? 0}

@@ -55,6 +55,10 @@ export interface MessageHeader {
   size: number;
   /** Trecho do texto (preenchido depois que a mensagem é aberta uma vez). */
   snippet?: string;
+  /** Conta de onde a mensagem veio (preenchido pelo app; necessário na Caixa unificada). */
+  accountId?: string;
+  /** Pasta de onde a mensagem veio (preenchido pelo app). */
+  folder?: string;
 }
 
 export interface HeaderPage {

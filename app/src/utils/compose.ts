@@ -20,6 +20,8 @@ export interface DraftAttachment {
 
 export interface ComposeDraft {
   mode: ComposeMode;
+  /** Conta que envia (nas respostas, a que recebeu o e-mail). */
+  accountId?: string;
   to: string;
   cc: string;
   bcc: string;
@@ -129,6 +131,7 @@ export function buildDraft(
       : [];
     return {
       mode,
+      accountId: account.id,
       to: '',
       cc: '',
       bcc: '',
@@ -157,6 +160,7 @@ export function buildDraft(
   const references = threadReferences(header);
   return {
     mode,
+    accountId: account.id,
     to: formatAddressList([target]),
     cc,
     bcc: '',
