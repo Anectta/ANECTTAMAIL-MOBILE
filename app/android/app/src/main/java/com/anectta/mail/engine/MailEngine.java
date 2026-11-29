@@ -46,6 +46,14 @@ import jakarta.mail.internet.MimeMessage;
 import jakarta.mail.internet.MimeMultipart;
 import jakarta.mail.internet.MimePart;
 import jakarta.mail.internet.MimeUtility;
+import jakarta.mail.search.AndTerm;
+import jakarta.mail.search.BodyTerm;
+import jakarta.mail.search.FlagTerm;
+import jakarta.mail.search.FromStringTerm;
+import jakarta.mail.search.OrTerm;
+import jakarta.mail.search.RecipientStringTerm;
+import jakarta.mail.search.SearchTerm;
+import jakarta.mail.search.SubjectTerm;
 import org.eclipse.angus.mail.imap.IMAPFolder;
 import org.eclipse.angus.mail.imap.IMAPStore;
 
@@ -376,14 +384,7 @@ public final class MailEngine {
                         int start = Math.max(1, page.total - pageSize + 1);
                         msgs = folder.getMessages(start, page.total);
                     }
-                    FetchProfile fp = new FetchProfile();
-                    fp.add(FetchProfile.Item.ENVELOPE);
-                    fp.add(FetchProfile.Item.FLAGS);
-                    fp.add(FetchProfile.Item.CONTENT_INFO);
-                    fp.add(FetchProfile.Item.SIZE);
-                    fp.add(UIDFolder.FetchProfileItem.UID);
-                    fp.add("References");
-                    folder.fetch(msgs, fp);
+                    folder.fetch(msgs, headerFetchProfile());
                     int lowestSeq = Integer.MAX_VALUE;
                     for (int i = msgs.length - 1; i >= 0; i--) {
                         Message m = msgs[i];
@@ -403,6 +404,79 @@ public final class MailEngine {
         }
     }
 
+    /**
+     * O que buscar de cada mensagem da lista, numa ida só ao servidor: envelope, marcações,
+     * estrutura (para saber se há anexo, sem baixar o conteúdo), tamanho, UID e os
+     * cabeçalhos de conversa (In-Reply-To e References).
+     */
+    private static FetchProfile headerFetchProfile() {
+        FetchProfile fp = new FetchProfile();
+        fp.add(FetchProfile.Item.ENVELOPE);
+        fp.add(FetchProfile.Item.FLAGS);
+        fp.add(FetchProfile.Item.CONTENT_INFO);
+        fp.add(FetchProfile.Item.SIZE);
+        fp.add(UIDFolder.FetchProfileItem.UID);
+        fp.add("In-Reply-To");
+        fp.add("References");
+        return fp;
+    }
+
+    /**
+     * Busca no servidor (IMAP SEARCH), da mais nova para a mais antiga.
+     *
+     * @param text        procura no remetente, no destinatário, no assunto e no corpo (vazio = sem texto)
+     * @param unseenOnly  só não lidas
+     * @param flaggedOnly só com estrela
+     */
+    public HeaderPage searchHeaders(MailAccount a, String folderPath, String text, boolean unseenOnly,
+                                    boolean flaggedOnly, int limit) throws MailException {
+        final int max = Math.max(1, Math.min(limit, 200));
+        final String q = text == null ? "" : text.trim();
+        if (q.isEmpty() && !unseenOnly && !flaggedOnly) throw new MailException("Informe o que buscar.");
+        try {
+            return withStore(a, store -> {
+                IMAPFolder folder = (IMAPFolder) store.getFolder(folderPath);
+                folder.open(Folder.READ_ONLY);
+                try {
+                    List<SearchTerm> terms = new ArrayList<>();
+                    if (!q.isEmpty()) {
+                        terms.add(new OrTerm(new SearchTerm[] {
+                                new FromStringTerm(q),
+                                new SubjectTerm(q),
+                                new RecipientStringTerm(Message.RecipientType.TO, q),
+                                new BodyTerm(q)}));
+                    }
+                    if (unseenOnly) terms.add(new FlagTerm(new Flags(Flags.Flag.SEEN), false));
+                    if (flaggedOnly) terms.add(new FlagTerm(new Flags(Flags.Flag.FLAGGED), true));
+                    SearchTerm term = terms.size() == 1 ? terms.get(0) : new AndTerm(terms.toArray(new SearchTerm[0]));
+
+                    Message[] found = folder.search(term);
+                    Arrays.sort(found, Comparator.comparingInt(Message::getMessageNumber));
+                    HeaderPage page = new HeaderPage();
+                    page.folderPath = folderPath;
+                    page.uidValidity = folder.getUIDValidity();
+                    page.total = found.length;
+                    int from = Math.max(0, found.length - max);
+                    Message[] slice = Arrays.copyOfRange(found, from, found.length);
+                    folder.fetch(slice, headerFetchProfile());
+                    for (Message m : slice) {
+                        if (m == null || m.isExpunged()) continue;
+                        page.messages.add(toHeader(folder, (MimeMessage) m));
+                    }
+                    page.messages.sort((x, y) -> Long.compare(y.uid, x.uid));
+                    page.hasMore = from > 0;
+                    return page;
+                } finally {
+                    closeQuietly(folder, false);
+                }
+            });
+        } catch (MailException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new MailException(MailErrors.describe(e, "IMAP", a.imapHost, a.imapPort), e);
+        }
+    }
+
     private static MessageHeader toHeader(IMAPFolder folder, MimeMessage m) throws MessagingException {
         MessageHeader h = new MessageHeader();
         h.uid = folder.getUID(m);
@@ -413,6 +487,7 @@ public final class MailEngine {
         if (from != null && from.length > 0) h.from = toAddress(from[0]);
         h.to = toAddresses(m.getRecipients(Message.RecipientType.TO));
         h.cc = toAddresses(m.getRecipients(Message.RecipientType.CC));
+        h.replyTo = toAddresses(m.getReplyTo());
         h.subject = safe(m.getSubject());
         Date sent = m.getSentDate();
         Date received = m.getReceivedDate();
@@ -422,9 +497,40 @@ public final class MailEngine {
         h.seen = flags.contains(Flags.Flag.SEEN);
         h.flagged = flags.contains(Flags.Flag.FLAGGED);
         h.answered = flags.contains(Flags.Flag.ANSWERED);
-        h.hasAttachments = m.isMimeType("multipart/mixed");
+        try {
+            h.hasAttachments = hasRealAttachment(m, 0);
+        } catch (Exception e) {
+            // Estrutura que não deu para ler: volta para a regra simples
+            h.hasAttachments = m.isMimeType("multipart/mixed");
+        }
         h.size = Math.max(0, m.getSize());
         return h;
+    }
+
+    /**
+     * Diz se a mensagem tem anexo de verdade, olhando só a estrutura que o servidor informa
+     * (BODYSTRUCTURE, já buscada com a lista): nada do conteúdo é baixado. Imagens embutidas
+     * no corpo (cid:) não contam como anexo; e-mails encaminhados como anexo contam.
+     */
+    static boolean hasRealAttachment(Part p, int depth) throws MessagingException, IOException {
+        if (depth > 8) return false;
+        if (p.isMimeType("multipart/*")) {
+            Object content = p.getContent();
+            if (!(content instanceof Multipart)) return false;
+            Multipart mp = (Multipart) content;
+            for (int i = 0; i < mp.getCount(); i++) {
+                if (hasRealAttachment(mp.getBodyPart(i), depth + 1)) return true;
+            }
+            return false;
+        }
+        if (depth > 0 && p.isMimeType("message/rfc822")) return true;
+        String disposition = p.getDisposition();
+        if (Part.ATTACHMENT.equalsIgnoreCase(disposition)) return true;
+        String name = decodeFileName(p.getFileName());
+        if (name.isEmpty()) return false;
+        String cid = p instanceof MimePart ? safe(((MimePart) p).getContentID()) : "";
+        boolean embeddedImage = p.isMimeType("image/*") && (!cid.isEmpty() || Part.INLINE.equalsIgnoreCase(disposition));
+        return !embeddedImage;
     }
 
     private static String firstHeader(MimeMessage m, String name) {
@@ -473,6 +579,11 @@ public final class MailEngine {
                     body.text = collector.text.toString();
                     body.html = collector.resolveInlineImages(collector.html.toString());
                     body.attachments = collector.attachments;
+                    if (m instanceof MimeMessage) {
+                        MimeMessage mm = (MimeMessage) m;
+                        body.listUnsubscribe = MimeUtility.unfold(safe(firstHeader(mm, "List-Unsubscribe"))).trim();
+                        body.listUnsubscribePost = MimeUtility.unfold(safe(firstHeader(mm, "List-Unsubscribe-Post"))).trim();
+                    }
                     if (markSeen && !m.isSet(Flags.Flag.SEEN)) m.setFlag(Flags.Flag.SEEN, true);
                     return body;
                 } finally {

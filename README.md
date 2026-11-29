@@ -26,6 +26,7 @@ app/
 cd "C:\ANECTTA MAIL MOBILE\app"
 npm.cmd install
 npm.cmd run dev        # navegador: modo demonstração (sem IMAP real)
+npm.cmd test           # testes das regras do app (assinatura, filtros, gestos, respostas...)
 ```
 
 No navegador não existe IMAP. Por isso o app abre uma **caixa de demonstração** em memória, com qualquer e-mail e senha. No celular, a conexão é real.

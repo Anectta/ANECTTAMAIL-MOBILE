@@ -43,6 +43,8 @@ export interface MessageHeader {
   from: MailAddress;
   to: MailAddress[];
   cc: MailAddress[];
+  /** Para onde vão as respostas (Reply-To). Cabeçalhos antigos em cache podem não ter. */
+  replyTo?: MailAddress[];
   subject: string;
   /** Data em milissegundos. */
   date: number;
@@ -76,6 +78,17 @@ export interface MessageBody {
   text: string;
   html: string;
   attachments: AttachmentInfo[];
+  /** Cabeçalho List-Unsubscribe (newsletters), quando existir. */
+  listUnsubscribe?: string;
+  /** Cabeçalho List-Unsubscribe-Post ("List-Unsubscribe=One-Click"), quando existir. */
+  listUnsubscribePost?: string;
+}
+
+/** Busca no servidor: texto e/ou só não lidas / com estrela. */
+export interface ServerSearch {
+  text?: string;
+  unseen?: boolean;
+  flagged?: boolean;
 }
 
 export interface OutgoingMessage {

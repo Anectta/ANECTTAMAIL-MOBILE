@@ -295,6 +295,122 @@ public class MailEngineTest {
         assertTrue(sent.messages.get(0).seen);
     }
 
+    private MimeMessage newMessage(String subject) throws Exception {
+        MimeMessage m = new MimeMessage(Session.getInstance(new Properties()));
+        m.setFrom(new InternetAddress("news@lista.test", "Lista Exemplo", "UTF-8"));
+        m.setRecipients(Message.RecipientType.TO, USER);
+        m.setSubject(subject, "UTF-8");
+        return m;
+    }
+
+    private void deliver(MimeMessage m) throws Exception {
+        m.saveChanges();
+        greenMail.getManagers().getUserManager().getUser(USER).deliver(m);
+    }
+
+    private MessageHeader bySubject(List<MessageHeader> list, String subject) {
+        for (MessageHeader h : list) if (subject.equals(h.subject)) return h;
+        fail("mensagem não encontrada: " + subject);
+        return null;
+    }
+
+    @Test
+    public void anexoDetectadoPelaEstruturaSemFalsoPositivo() throws Exception {
+        // "mixed" só com texto: antes era marcado como anexo
+        MimeMessage soTexto = newMessage("Sem anexo");
+        MimeMultipart mixed = new MimeMultipart("mixed");
+        MimeBodyPart texto = new MimeBodyPart();
+        texto.setText("Só texto.", "UTF-8");
+        mixed.addBodyPart(texto);
+        soTexto.setContent(mixed);
+        deliver(soTexto);
+
+        // Imagem embutida no corpo (cid:), mesmo com nome de arquivo: não é anexo
+        MimeMessage comLogo = newMessage("Com logo");
+        MimeMultipart related = new MimeMultipart("related");
+        MimeBodyPart html = new MimeBodyPart();
+        html.setText("<p>Oi</p><img src=\"cid:logo1\">", "UTF-8", "html");
+        related.addBodyPart(html);
+        MimeBodyPart logo = new MimeBodyPart();
+        byte[] png = Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+        logo.setDataHandler(new DataHandler(new ByteArrayDataSource(png, "image/png")));
+        logo.setContentID("<logo1>");
+        logo.setFileName("logo.png");
+        logo.setDisposition(MimeBodyPart.INLINE);
+        related.addBodyPart(logo);
+        comLogo.setContent(related);
+        deliver(comLogo);
+
+        deliverRich(); // tem um PDF anexado
+
+        List<MessageHeader> list = engine.fetchHeaders(account(), "INBOX", 10, 0).messages;
+        assertFalse(bySubject(list, "Sem anexo").hasAttachments);
+        assertFalse(bySubject(list, "Com logo").hasAttachments);
+        assertTrue(bySubject(list, "Fatura de dezembro — ação necessária").hasAttachments);
+    }
+
+    @Test
+    public void buscaNoServidorPorTextoNaoLidasEEstrela() throws Exception {
+        deliverText("Proposta comercial", "valores em anexo");
+        deliverText("Reuniao de sexta", "pauta da reuniao");
+        deliverText("Outro assunto", "texto com a proposta no corpo");
+
+        HeaderPage porTexto = engine.searchHeaders(account(), "INBOX", "proposta", false, false, 50);
+        assertEquals(2, porTexto.total);
+        assertEquals("Outro assunto", porTexto.messages.get(0).subject);
+        assertEquals("Proposta comercial", porTexto.messages.get(1).subject);
+        assertFalse(porTexto.hasMore);
+
+        long reuniao = bySubject(engine.fetchHeaders(account(), "INBOX", 10, 0).messages, "Reuniao de sexta").uid;
+        engine.setFlags(account(), "INBOX", new long[] {reuniao}, true, true);
+
+        HeaderPage comEstrela = engine.searchHeaders(account(), "INBOX", "", false, true, 50);
+        assertEquals(1, comEstrela.total);
+        assertEquals("Reuniao de sexta", comEstrela.messages.get(0).subject);
+
+        HeaderPage naoLidas = engine.searchHeaders(account(), "INBOX", "", true, false, 50);
+        assertEquals(2, naoLidas.total);
+
+        // Limite: devolve as mais novas e avisa que há mais
+        HeaderPage limitada = engine.searchHeaders(account(), "INBOX", "", true, false, 1);
+        assertEquals(1, limitada.messages.size());
+        assertEquals("Outro assunto", limitada.messages.get(0).subject);
+        assertTrue(limitada.hasMore);
+
+        try {
+            engine.searchHeaders(account(), "INBOX", "  ", false, false, 50);
+            fail("busca vazia deveria falhar");
+        } catch (MailException e) {
+            assertTrue(e.getMessage().contains("buscar"));
+        }
+    }
+
+    @Test
+    public void respostaVaiParaOReplyToECabecalhosDeCancelamento() throws Exception {
+        MimeMessage m = newMessage("Novidades da semana");
+        m.setReplyTo(new InternetAddress[] {new InternetAddress("atendimento@lista.test")});
+        m.setHeader("List-Unsubscribe", "<mailto:sair@lista.test?subject=sair>,\r\n <https://lista.test/sair/123>");
+        m.setHeader("List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
+        m.setText("Confira as novidades.", "UTF-8");
+        deliver(m);
+        deliverText("Sem lista", "texto");
+
+        List<MessageHeader> list = engine.fetchHeaders(account(), "INBOX", 10, 0).messages;
+        MessageHeader news = bySubject(list, "Novidades da semana");
+        assertEquals("atendimento@lista.test", news.replyTo.get(0).email);
+        // Sem Reply-To, as respostas vão para o próprio remetente
+        assertEquals("cliente@empresa.test", bySubject(list, "Sem lista").replyTo.get(0).email);
+
+        MessageBody body = engine.fetchBody(account(), "INBOX", news.uid, false);
+        assertTrue(body.listUnsubscribe, body.listUnsubscribe.contains("<https://lista.test/sair/123>"));
+        assertFalse("sem quebras de linha", body.listUnsubscribe.contains("\n"));
+        assertEquals("List-Unsubscribe=One-Click", body.listUnsubscribePost);
+
+        MessageBody semLista = engine.fetchBody(account(), "INBOX", bySubject(list, "Sem lista").uid, false);
+        assertEquals("", semLista.listUnsubscribe);
+    }
+
     @Test
     public void semDestinatarioNaoEnvia() {
         try {

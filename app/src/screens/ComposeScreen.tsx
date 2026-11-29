@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Send, X } from 'lucide-react';
 import { Spinner } from '@/components/ui';
 import { AnecttaMail, errorMessage } from '@/native/anecttaMail';
 import type { MailAccount } from '@/types/mail';
-import type { ComposeDraft } from '@/utils/compose';
+import { textToHtml, type ComposeDraft } from '@/utils/compose';
 import { isValidRecipient, splitRecipients } from '@/utils/format';
-import { escapeHtml } from '@/utils/html';
 
 interface Props {
   account: MailAccount;
@@ -21,19 +20,9 @@ const TITLES: Record<ComposeDraft['mode'], string> = {
   forward: 'Encaminhar',
 };
 
-/** Texto simples → HTML leve (parágrafos e citações), para o e-mail chegar bem formatado. */
-function textToHtml(text: string): string {
-  return text
-    .split('\n')
-    .map((line) =>
-      line.startsWith('>')
-        ? `<div style="border-left:3px solid #cbd5e1;padding-left:8px;color:#475569">${escapeHtml(line.replace(/^>\s?/, '')) || '&nbsp;'}</div>`
-        : `<div>${escapeHtml(line) || '<br>'}</div>`
-    )
-    .join('');
-}
-
 export const ComposeScreen: React.FC<Props> = ({ account, draft, onClose, onSent }) => {
+  /** O cursor vai para o início só no primeiro toque (acima da assinatura e da citação). */
+  const caretPlaced = useRef(false);
   const [to, setTo] = useState(draft.to);
   const [cc, setCc] = useState(draft.cc);
   const [bcc, setBcc] = useState(draft.bcc);
@@ -162,7 +151,11 @@ export const ComposeScreen: React.FC<Props> = ({ account, draft, onClose, onSent
           placeholder="Escreva sua mensagem..."
           autoFocus={draft.mode === 'reply' || draft.mode === 'replyAll'}
           onFocus={(e) => {
-            if (draft.mode === 'reply' || draft.mode === 'replyAll') e.currentTarget.setSelectionRange(0, 0);
+            if (caretPlaced.current) return;
+            caretPlaced.current = true;
+            // Já com texto digitado (veio da resposta rápida), o cursor fica no fim do que foi escrito
+            const at = Math.min(draft.caret ?? 0, draft.body.length);
+            e.currentTarget.setSelectionRange(at, at);
           }}
           className="flex-1 min-h-[45vh] w-full px-4 py-3 bg-transparent text-[15px] leading-relaxed text-text-primary placeholder:text-text-muted focus:outline-none resize-none"
         />

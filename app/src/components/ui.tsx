@@ -7,6 +7,7 @@ import {
   Inbox,
   SendHorizontal,
   Trash2,
+  X,
   type LucideIcon,
 } from 'lucide-react';
 import type { FolderRole, MailAddress, MailFolderInfo } from '@/types/mail';
@@ -43,25 +44,91 @@ export const Avatar: React.FC<{ address: MailAddress; size?: number }> = ({ addr
   </div>
 );
 
-export const Toast: React.FC<{ message: string | null; onClose: () => void }> = ({ message, onClose }) => {
+/** Aviso no rodapé; com `actionLabel`, mostra um botão (ex.: "Desfazer"). */
+export interface SnackState {
+  id: number;
+  message: string;
+  actionLabel?: string;
+  onAction?: () => void;
+  duration: number;
+}
+
+export const Snackbar: React.FC<{ snack: SnackState | null; onClose: () => void; bottom?: number }> = ({
+  snack,
+  onClose,
+  bottom = 96,
+}) => {
   React.useEffect(() => {
-    if (!message) return;
-    const t = setTimeout(onClose, 3500);
+    if (!snack) return;
+    const t = setTimeout(onClose, snack.duration);
     return () => clearTimeout(t);
-  }, [message, onClose]);
-  if (!message) return null;
+  }, [snack, onClose]);
+  if (!snack) return null;
   return (
-    <div className="fixed left-4 right-4 bottom-24 z-[60] flex justify-center pointer-events-none">
+    <div
+      className="fixed left-3 right-3 z-[60] flex justify-center pointer-events-none"
+      style={{ bottom: `calc(env(safe-area-inset-bottom, 0px) + ${bottom}px)` }}
+    >
       <div
         role="status"
-        className="pointer-events-auto max-w-md px-4 py-3 rounded-2xl bg-slate-800 text-white text-sm shadow-xl border border-white/10"
-        onClick={onClose}
+        aria-live="polite"
+        className="pointer-events-auto w-full max-w-md flex items-center gap-2 pl-4 pr-1.5 py-1.5 rounded-2xl bg-slate-800 text-white text-sm shadow-xl border border-white/10"
       >
-        {message}
+        <span className="flex-1 py-2">{snack.message}</span>
+        {snack.actionLabel && snack.onAction ? (
+          <button
+            type="button"
+            onClick={() => {
+              snack.onAction?.();
+              onClose();
+            }}
+            className="shrink-0 px-3.5 py-2 rounded-xl font-bold text-sky-300 active:bg-white/10"
+          >
+            {snack.actionLabel}
+          </button>
+        ) : (
+          <button type="button" onClick={onClose} aria-label="Fechar aviso" className="shrink-0 p-2 text-white/60">
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
     </div>
   );
 };
+
+/** Folha inferior para escolher uma pasta (ex.: mover mensagens). */
+export const FolderSheet: React.FC<{
+  title: string;
+  folders: MailFolderInfo[];
+  exclude?: string;
+  onPick: (path: string) => void;
+  onClose: () => void;
+}> = ({ title, folders, exclude, onPick, onClose }) => (
+  <div className="fixed inset-0 z-50 flex flex-col justify-end">
+    <button type="button" className="flex-1 bg-black/50" aria-label="Fechar" onClick={onClose} />
+    <div className="max-h-[70vh] overflow-y-auto rounded-t-3xl bg-bg-sidebar border-t border-border-subtle safe-bottom">
+      <p className="px-5 pt-4 pb-2 text-sm font-bold">{title}</p>
+      {folders
+        .filter((f) => f.path !== exclude)
+        .map((f) => {
+          const v = FOLDER_VISUAL[f.role] || FOLDER_VISUAL.other;
+          const Icon = v.icon;
+          return (
+            <button
+              key={f.path}
+              type="button"
+              onClick={() => onPick(f.path)}
+              className="w-full flex items-center gap-3 px-5 py-3 text-left active:bg-bg-hover"
+            >
+              <Icon className={`w-5 h-5 ${v.color}`} />
+              <span className="flex-1 truncate text-sm">{folderLabel(f)}</span>
+            </button>
+          );
+        })}
+      <div className="h-3" />
+    </div>
+  </div>
+);
 
 export const Spinner: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <span

@@ -1,37 +1,55 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Browser } from '@capacitor/browser';
+import { CapacitorHttp } from '@capacitor/core';
 import {
   Archive,
   ArrowLeft,
   Forward,
   ImageOff,
   Mail,
+  MailX,
+  Maximize2,
   Paperclip,
   Reply,
   ReplyAll,
+  Send,
   ShieldCheck,
   Star,
   Trash2,
+  X,
 } from 'lucide-react';
 import { Avatar, Spinner } from '@/components/ui';
-import { AnecttaMail, errorMessage } from '@/native/anecttaMail';
-import type { MailAccount, MessageBody, MessageHeader } from '@/types/mail';
-import type { ComposeMode } from '@/utils/compose';
+import { AnecttaMail, errorMessage, isDemoMode } from '@/native/anecttaMail';
+import type { FolderRole, MailAccount, MessageBody, MessageHeader } from '@/types/mail';
+import { buildQuickReply, replyGoesElsewhere, replyTarget, type ComposeMode } from '@/utils/compose';
 import { displayName, formatAddressList, formatFullDate, formatSize, makeSnippet } from '@/utils/format';
 import { htmlToText, sanitizeEmailHtml } from '@/utils/html';
+import { signatureBlock, type MobileSignature } from '@/utils/signature';
+import { parseListUnsubscribe } from '@/utils/unsubscribe';
 
 interface Props {
   account: MailAccount;
   folderPath: string;
+  folderRole?: FolderRole;
   header: MessageHeader;
   canArchive: boolean;
+  signature: MobileSignature;
+  /** Imagens liberadas sem perguntar (remetente confiável ou Wi-Fi, conforme as preferências). */
+  autoImages: boolean;
+  senderTrusted: boolean;
+  onTrustSender: (trust: boolean) => void;
+  /** Quando a pessoa já pediu o cancelamento da inscrição deste remetente. */
+  unsubscribedAt?: number;
+  onUnsubscribed: () => void;
+  notify: (msg: string) => void;
   onBack: () => void;
   onLoaded: (uid: number, patch: Partial<MessageHeader>) => void;
   onToggleFlag: (h: MessageHeader) => void;
   onMarkUnread: (h: MessageHeader) => void;
   onArchive: (h: MessageHeader) => void;
   onDelete: (h: MessageHeader) => void;
-  onCompose: (mode: Exclude<ComposeMode, 'new'>, body: MessageBody | null) => void;
+  /** Abre o editor completo; `lead` é o texto já digitado na resposta rápida. */
+  onCompose: (mode: Exclude<ComposeMode, 'new'>, body: MessageBody | null, lead?: string) => void;
   onMailto: (address: string) => void;
 }
 
@@ -47,21 +65,33 @@ const FRAME_STYLE = `
     a { color: #2563eb; }
   </style>`;
 
+const QUICK_REPLY_MAX_HEIGHT = 128;
+
 export const ReaderScreen: React.FC<Props> = (p) => {
   const { header } = p;
   const [body, setBody] = useState<MessageBody | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [allowImages, setAllowImages] = useState(false);
+  const [allowImages, setAllowImages] = useState(p.autoImages);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [frameHeight, setFrameHeight] = useState(120);
+
+  // Resposta rápida
+  const [reply, setReply] = useState('');
+  const [replyFocused, setReplyFocused] = useState(false);
+  const [replyWithSignature, setReplyWithSignature] = useState(true);
+  const [replySending, setReplySending] = useState(false);
+  const replyRef = useRef<HTMLTextAreaElement>(null);
+
+  const [unsubBusy, setUnsubBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     setBody(null);
-    setAllowImages(false);
+    setReply('');
+    setReplyWithSignature(true);
     AnecttaMail.fetchBody({ account: p.account, folder: p.folderPath, uid: header.uid, markSeen: true })
       .then((b) => {
         if (cancelled) return;
@@ -76,9 +106,24 @@ export const ReaderScreen: React.FC<Props> = (p) => {
     };
   }, [header.uid, p.folderPath, p.account.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Remetente confiável ou Wi-Fi (conforme a preferência): as imagens aparecem sem perguntar
+  useEffect(() => {
+    setAllowImages(p.autoImages);
+  }, [header.uid, p.autoImages]);
+
   const safe = useMemo(
     () => (body?.html ? sanitizeEmailHtml(body.html, allowImages) : null),
     [body?.html, allowImages]
+  );
+  /** O e-mail tem imagens externas (para mostrar "Imagens sempre liberadas" só quando faz sentido). */
+  const hasRemoteImages = useMemo(
+    () => /<img\b[^>]*\bsrc\s*=\s*["']?\s*(?:https?:)?\/\//i.test(body?.html || ''),
+    [body?.html]
+  );
+
+  const unsubscribe = useMemo(
+    () => (p.folderRole === 'junk' ? null : parseListUnsubscribe(body?.listUnsubscribe, body?.listUnsubscribePost)),
+    [body?.listUnsubscribe, body?.listUnsubscribePost, p.folderRole]
   );
 
   const openLink = (href: string) => {
@@ -104,6 +149,87 @@ export const ReaderScreen: React.FC<Props> = (p) => {
       e.preventDefault();
       openLink(href);
     });
+  };
+
+  const doUnsubscribe = async () => {
+    if (!unsubscribe || unsubBusy) return;
+    const how =
+      unsubscribe.kind === 'one-click'
+        ? `pedir o cancelamento direto ao remetente (${unsubscribe.host})`
+        : unsubscribe.kind === 'mailto'
+          ? `enviar, pela sua conta, um e-mail de cancelamento para ${unsubscribe.to}`
+          : `abrir a página de cancelamento do remetente (${unsubscribe.host}) no navegador`;
+    if (!window.confirm(`Cancelar a inscrição em "${displayName(header.from)}"?\n\nO app vai ${how}.`)) return;
+    setUnsubBusy(true);
+    try {
+      if (unsubscribe.kind === 'browser') {
+        await Browser.open({ url: unsubscribe.url });
+        p.notify('Conclua o cancelamento na página que abriu.');
+        return;
+      }
+      if (unsubscribe.kind === 'one-click') {
+        if (!isDemoMode) {
+          const res = await CapacitorHttp.post({
+            url: unsubscribe.url,
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            data: { 'List-Unsubscribe': 'One-Click' },
+            disableRedirects: true,
+            connectTimeout: 15_000,
+            readTimeout: 15_000,
+          });
+          if (res.status < 200 || res.status >= 300) {
+            throw new Error(`O remetente não confirmou o cancelamento (código ${res.status}). Tente de novo mais tarde.`);
+          }
+        }
+      } else {
+        await AnecttaMail.sendMessage({
+          account: p.account,
+          message: { to: [unsubscribe.to], subject: unsubscribe.subject, text: unsubscribe.body },
+        });
+      }
+      p.onUnsubscribed();
+      p.notify('Pedido de cancelamento enviado. Pode levar alguns dias para os e-mails pararem.');
+    } catch (err) {
+      p.notify(errorMessage(err, 'Não foi possível cancelar a inscrição.'));
+    } finally {
+      setUnsubBusy(false);
+    }
+  };
+
+  const target = replyTarget(header);
+  const sigBlock = signatureBlock(p.signature);
+  const sigPreview = p.signature.text.trim().split('\n')[0];
+  const replying = replyFocused || reply.length > 0;
+
+  const growReply = () => {
+    const el = replyRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, QUICK_REPLY_MAX_HEIGHT)}px`;
+  };
+
+  const sendReply = async () => {
+    if (!reply.trim() || replySending) return;
+    setReplySending(true);
+    try {
+      const message = buildQuickReply(header, body, reply, replyWithSignature ? p.signature : null);
+      const res = await AnecttaMail.sendMessage({ account: p.account, message });
+      setReply('');
+      setReplyWithSignature(true);
+      replyRef.current?.blur();
+      requestAnimationFrame(growReply);
+      p.notify(res.savedToSent ? 'Resposta enviada.' : 'Resposta enviada (o servidor guarda a cópia em Enviados).');
+    } catch (err) {
+      p.notify(errorMessage(err, 'Não foi possível enviar a resposta.'));
+    } finally {
+      setReplySending(false);
+    }
+  };
+
+  const expandReply = () => {
+    const lead = reply.trim();
+    setReply('');
+    p.onCompose('reply', body, lead);
   };
 
   const attachments = (body?.attachments || []).filter((a) => !a.inline);
@@ -150,7 +276,29 @@ export const ReaderScreen: React.FC<Props> = (p) => {
           </div>
         </div>
 
-        {safe && (safe.blockedImages > 0 || safe.blockedTrackers > 0) && (
+        {unsubscribe && (
+          <div className="mx-4 mb-3 flex items-center gap-2 px-3 py-2 rounded-xl border border-sky-500/30 bg-sky-500/10 text-xs text-sky-100">
+            <MailX className="w-4 h-4 text-sky-300 shrink-0" />
+            <span className="flex-1">
+              {p.unsubscribedAt
+                ? `Você pediu o cancelamento em ${new Date(p.unsubscribedAt).toLocaleDateString('pt-BR')}.`
+                : 'Você recebe estes e-mails por estar inscrito numa lista.'}
+            </span>
+            {!p.unsubscribedAt && (
+              <button
+                type="button"
+                onClick={() => void doUnsubscribe()}
+                disabled={unsubBusy}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-50 font-semibold shrink-0 disabled:opacity-60"
+              >
+                {unsubBusy && <Spinner className="w-3.5 h-3.5" />}
+                Cancelar inscrição
+              </button>
+            )}
+          </div>
+        )}
+
+        {safe && (safe.blockedImages > 0 || safe.blockedTrackers > 0 || (allowImages && p.senderTrusted && hasRemoteImages)) && (
           <div className="mx-4 mb-3 space-y-2">
             {safe.blockedTrackers > 0 && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-emerald-200">
@@ -161,17 +309,47 @@ export const ReaderScreen: React.FC<Props> = (p) => {
               </div>
             )}
             {safe.blockedImages > 0 && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200">
-                <ImageOff className="w-4 h-4 text-amber-400 shrink-0" />
-                <span className="flex-1">
-                  <strong>Escudo Anectta:</strong> Proteção Ativa (Exibição de imagens bloqueada)
-                </span>
+              <div className="px-3 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200 space-y-2">
+                <div className="flex items-center gap-2">
+                  <ImageOff className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="flex-1">
+                    <strong>Escudo Anectta:</strong> Proteção Ativa (Exibição de imagens bloqueada)
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => setAllowImages(true)}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-100 font-semibold"
+                  >
+                    Exibir imagens
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      p.onTrustSender(true);
+                      setAllowImages(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-100"
+                  >
+                    Sempre deste remetente
+                  </button>
+                </div>
+              </div>
+            )}
+            {allowImages && p.senderTrusted && hasRemoteImages && safe.blockedImages === 0 && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-border-subtle bg-bg-card text-xs text-text-secondary">
+                <ImageOff className="w-4 h-4 text-text-muted shrink-0" />
+                <span className="flex-1 truncate">Imagens sempre liberadas para {header.from.email}</span>
                 <button
                   type="button"
-                  onClick={() => setAllowImages(true)}
-                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-100 font-semibold shrink-0"
+                  onClick={() => {
+                    p.onTrustSender(false);
+                    setAllowImages(false);
+                  }}
+                  className="px-2 py-1 font-semibold text-brand-300 shrink-0"
                 >
-                  Exibir imagens
+                  Bloquear
                 </button>
               </div>
             )}
@@ -219,26 +397,94 @@ export const ReaderScreen: React.FC<Props> = (p) => {
         )}
       </article>
 
-      <footer className="grid grid-cols-3 gap-2 px-3 py-2.5 bg-bg-sidebar border-t border-border-subtle">
-        {(
-          [
-            ['reply', 'Responder', Reply],
-            ['replyAll', 'Resp. todos', ReplyAll],
-            ['forward', 'Encaminhar', Forward],
-          ] as const
-        ).map(([mode, label, Icon]) => (
-          <button
-            key={mode}
-            type="button"
-            disabled={loading}
-            onClick={() => p.onCompose(mode, body)}
-            className="flex flex-col items-center gap-1 py-1.5 rounded-xl text-[11px] text-text-secondary active:bg-bg-hover disabled:opacity-50"
-          >
-            <Icon className="w-5 h-5" />
-            <span>{label}</span>
-          </button>
-        ))}
-      </footer>
+      <div className="px-3 pt-2 pb-1.5 bg-bg-sidebar border-t border-border-subtle">
+        <div className="flex items-end gap-1 rounded-2xl bg-bg-input border border-border-subtle pl-3.5 pr-1 py-1">
+          <textarea
+            ref={replyRef}
+            rows={1}
+            value={reply}
+            disabled={loading || replySending}
+            onChange={(e) => {
+              setReply(e.target.value);
+              growReply();
+            }}
+            onFocus={() => setReplyFocused(true)}
+            onBlur={() => setReplyFocused(false)}
+            placeholder={`Responder a ${displayName(target)}...`}
+            aria-label="Resposta rápida"
+            className="flex-1 min-w-0 resize-none bg-transparent py-2 text-[15px] leading-snug text-text-primary placeholder:text-text-muted focus:outline-none"
+            style={{ maxHeight: QUICK_REPLY_MAX_HEIGHT }}
+          />
+          {replying && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={expandReply}
+              className="p-2 rounded-xl text-text-secondary active:bg-bg-hover"
+              aria-label="Abrir na tela cheia"
+            >
+              <Maximize2 className="w-5 h-5" />
+            </button>
+          )}
+          {replying && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void sendReply()}
+              disabled={!reply.trim() || replySending}
+              className="p-2 rounded-xl text-accent disabled:text-text-muted active:bg-bg-hover"
+              aria-label="Enviar resposta"
+            >
+              {replySending ? <Spinner className="w-5 h-5" /> : <Send className="w-5 h-5" />}
+            </button>
+          )}
+        </div>
+        {replying && (
+          <div className="flex items-center gap-2 px-2 pt-1.5 text-[11px] text-text-muted">
+            <span className="truncate">
+              Para: {target.email}
+              {replyGoesElsewhere(header) && <span className="text-amber-300"> (endereço de resposta do remetente)</span>}
+            </span>
+            {sigBlock && replyWithSignature && (
+              <span className="ml-auto inline-flex items-center gap-1 min-w-0">
+                <span className="truncate">-- {sigPreview}</span>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setReplyWithSignature(false)}
+                  className="p-1 -m-1 text-text-muted"
+                  aria-label="Tirar a assinatura deste e-mail"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {!replying && (
+        <footer className="grid grid-cols-3 gap-2 px-3 pb-2 pt-1 bg-bg-sidebar">
+          {(
+            [
+              ['reply', 'Responder', Reply],
+              ['replyAll', 'Resp. todos', ReplyAll],
+              ['forward', 'Encaminhar', Forward],
+            ] as const
+          ).map(([mode, label, Icon]) => (
+            <button
+              key={mode}
+              type="button"
+              disabled={loading}
+              onClick={() => p.onCompose(mode, body)}
+              className="flex flex-col items-center gap-1 py-1.5 rounded-xl text-[11px] text-text-secondary active:bg-bg-hover disabled:opacity-50"
+            >
+              <Icon className="w-5 h-5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </footer>
+      )}
     </div>
   );
 };

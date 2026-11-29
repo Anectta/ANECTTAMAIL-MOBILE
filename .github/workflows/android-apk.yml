@@ -23,10 +23,11 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install and build web app
+      - name: Install, test and build web app
         working-directory: app
         run: |
           npm install
+          npm test
           npm run build
           npx cap sync android
 

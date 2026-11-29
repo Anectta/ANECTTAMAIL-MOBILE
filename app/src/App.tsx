@@ -1,15 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
-import { Toast, Spinner } from '@/components/ui';
-import { useMailbox } from '@/hooks/useMailbox';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { Snackbar, Spinner, type SnackState } from '@/components/ui';
+import { runBackHandler } from '@/hooks/useBackHandler';
+import { UNDO_MS, useMailbox } from '@/hooks/useMailbox';
+import { useOnWifi } from '@/hooks/useOnWifi';
 import { accountStore } from '@/services/accountStore';
+import { flushLeftovers } from '@/services/pendingActions';
+import { prefsStore } from '@/services/prefsStore';
 import type { MailAccount, MessageBody, MessageHeader } from '@/types/mail';
 import { buildDraft, emptyDraft, type ComposeDraft, type ComposeMode } from '@/utils/compose';
-import { AccountSettingsScreen } from '@/screens/AccountSettingsScreen';
+import { DEFAULT_PREFS, type AppPrefs } from '@/utils/prefs';
+import { DEFAULT_SIGNATURE, type MobileSignature } from '@/utils/signature';
 import { ComposeScreen } from '@/screens/ComposeScreen';
 import { MailboxScreen } from '@/screens/MailboxScreen';
 import { ReaderScreen } from '@/screens/ReaderScreen';
+import { SettingsScreen } from '@/screens/SettingsScreen';
 import { SetupScreen } from '@/screens/SetupScreen';
 
 type Screen =
@@ -20,7 +26,7 @@ type Screen =
 
 /**
  * Anectta MAIL Mobile — cliente de e-mail com conexão direta IMAP/SMTP (sem servidor
- * intermediário), no mesmo modelo de clientes como Thunderbird e BlueMail.
+ * intermediário): o aparelho conversa direto com o provedor do usuário.
  */
 export const App: React.FC = () => {
   const [accounts, setAccounts] = useState<MailAccount[]>([]);
@@ -28,11 +34,26 @@ export const App: React.FC = () => {
   const [screen, setScreen] = useState<Screen>({ name: 'loading' });
   const [reading, setReading] = useState<MessageHeader | null>(null);
   const [draft, setDraft] = useState<ComposeDraft | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [snack, setSnack] = useState<SnackState | null>(null);
+  const [prefs, setPrefs] = useState<AppPrefs>(DEFAULT_PREFS);
+  const [signature, setSignature] = useState<MobileSignature>(DEFAULT_SIGNATURE);
+  const [trusted, setTrusted] = useState<string[]>([]);
+  const [unsubscribed, setUnsubscribed] = useState<Record<string, number>>({});
+  const onWifi = useOnWifi();
 
-  const notify = useCallback((msg: string) => setToast(msg), []);
+  const notify = useCallback(
+    (message: string) => setSnack({ id: Date.now() + Math.random(), message, duration: 3500 }),
+    []
+  );
+  const offerUndo = useCallback(
+    (message: string, undo: () => void) =>
+      setSnack({ id: Date.now() + Math.random(), message, actionLabel: 'Desfazer', onAction: undo, duration: UNDO_MS - 300 }),
+    []
+  );
+  const closeSnack = useCallback(() => setSnack(null), []);
+
   const account = accounts.find((a) => a.id === activeId) || null;
-  const mailbox = useMailbox(screen.name === 'loading' ? null : account, notify);
+  const mailbox = useMailbox(screen.name === 'loading' ? null : account, notify, offerUndo);
 
   // Carrega as contas (migrando as da versão anterior, que guardava a senha sem criptografia).
   useEffect(() => {
@@ -47,10 +68,41 @@ export const App: React.FC = () => {
       if (list.length > 0) {
         setActiveId(list.find((a) => a.id === savedActive)?.id || list[0].id);
         setScreen({ name: 'mailbox' });
+        // Ações que ficaram esperando o "Desfazer" quando o app foi fechado
+        void flushLeftovers(list);
       } else {
         setScreen({ name: 'setup' });
       }
     })();
+    void prefsStore.loadPrefs().then(setPrefs);
+    void prefsStore.loadTrustedSenders().then(setTrusted);
+    void prefsStore.loadUnsubscribed().then(setUnsubscribed);
+  }, []);
+
+  // Assinatura do celular da conta ativa
+  useEffect(() => {
+    if (!account) return;
+    let alive = true;
+    void prefsStore.loadSignature(account.id).then((s) => alive && setSignature(s));
+    return () => {
+      alive = false;
+    };
+  }, [account?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // App indo para o segundo plano: a ação que espera o "Desfazer" vai já para o servidor.
+  const commitRef = useRef(mailbox.commitPending);
+  commitRef.current = mailbox.commitPending;
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') commitRef.current();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    let handle: Promise<PluginListenerHandle> | null = null;
+    if (Capacitor.isNativePlatform()) handle = CapApp.addListener('pause', () => commitRef.current());
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      void handle?.then((h) => h.remove());
+    };
   }, []);
 
   const selectAccount = useCallback((id: string) => {
@@ -89,32 +141,84 @@ export const App: React.FC = () => {
     }
   }, [account, accounts, notify, selectAccount]);
 
-  const openCompose = useCallback(
-    (mode: Exclude<ComposeMode, 'new'>, body: MessageBody | null) => {
-      if (!reading || !account) return;
-      setDraft(buildDraft(mode, reading, body, account));
+  const changePrefs = useCallback((next: AppPrefs) => {
+    setPrefs(next);
+    void prefsStore.savePrefs(next);
+  }, []);
+
+  const changeSignature = useCallback(
+    (sig: MobileSignature) => {
+      setSignature(sig);
+      if (account) void prefsStore.saveSignature(account.id, sig);
     },
-    [account, reading]
+    [account]
+  );
+
+  const applySignatureToAll = useCallback(
+    async (sig: MobileSignature) => {
+      setSignature(sig);
+      await Promise.all(accounts.map((a) => prefsStore.saveSignature(a.id, sig)));
+      notify('Assinatura aplicada em todas as contas deste celular.');
+    },
+    [accounts, notify]
+  );
+
+  const trustSender = useCallback((email: string, trust: boolean) => {
+    const key = email.trim().toLowerCase();
+    if (!key) return;
+    setTrusted((prev) => {
+      const next = trust ? [...prev.filter((x) => x !== key), key] : prev.filter((x) => x !== key);
+      void prefsStore.saveTrustedSenders(next);
+      return next;
+    });
+  }, []);
+
+  const clearTrusted = useCallback(() => {
+    setTrusted([]);
+    void prefsStore.saveTrustedSenders([]);
+    notify('As imagens voltam a ser bloqueadas para todos os remetentes.');
+  }, [notify]);
+
+  const markUnsubscribed = useCallback((email: string) => {
+    const key = email.trim().toLowerCase();
+    setUnsubscribed((prev) => {
+      const next = { ...prev, [key]: Date.now() };
+      void prefsStore.saveUnsubscribed(next);
+      return next;
+    });
+  }, []);
+
+  const openCompose = useCallback(
+    (mode: Exclude<ComposeMode, 'new'>, body: MessageBody | null, lead?: string) => {
+      if (!reading || !account) return;
+      setDraft(buildDraft(mode, reading, body, account, signature, lead || ''));
+    },
+    [account, reading, signature]
   );
 
   // Botão Voltar do Android: fecha o que estiver aberto, na ordem certa.
-  const stateRef = useRef({ draft, reading, screen });
-  stateRef.current = { draft, reading, screen };
+  const stateRef = useRef({ draft, reading, screen, hasAccounts: accounts.length > 0 });
+  stateRef.current = { draft, reading, screen, hasAccounts: accounts.length > 0 };
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     const handle = CapApp.addListener('backButton', () => {
       const s = stateRef.current;
       if (s.draft) setDraft(null);
       else if (s.reading) setReading(null);
-      else if (s.screen.name === 'settings' || (s.screen.name === 'setup' && accounts.length > 0)) setScreen({ name: 'mailbox' });
+      else if (runBackHandler()) return;
+      else if (s.screen.name === 'settings' || (s.screen.name === 'setup' && s.hasAccounts)) setScreen({ name: 'mailbox' });
       else void CapApp.minimizeApp();
     });
     return () => {
       void handle.then((h) => h.remove());
     };
-  }, [accounts.length]);
+  }, []);
 
-  const currentReading = reading ? mailbox.headers.find((h) => h.uid === reading.uid) || reading : null;
+  const findHeader = (uid: number) =>
+    mailbox.serverResults?.find((h) => h.uid === uid) || mailbox.headers.find((h) => h.uid === uid);
+  const currentReading = reading ? findHeader(reading.uid) || reading : null;
+  const archivePath = mailbox.folderByRole('archive');
+  const canArchive = Boolean(archivePath) && archivePath !== mailbox.folderPath;
 
   let content: React.ReactNode;
   if (screen.name === 'loading') {
@@ -137,62 +241,95 @@ export const App: React.FC = () => {
     );
   } else if (screen.name === 'settings') {
     content = (
-      <AccountSettingsScreen
+      <SettingsScreen
         account={account}
+        accountCount={accounts.length}
+        prefs={prefs}
+        signature={signature}
+        trustedCount={trusted.length}
+        onChangePrefs={changePrefs}
+        onChangeSignature={changeSignature}
+        onApplySignatureToAll={(sig) => void applySignatureToAll(sig)}
+        onClearTrusted={clearTrusted}
         onBack={() => setScreen({ name: 'mailbox' })}
         onEdit={() => setScreen({ name: 'setup', editing: account })}
         onRemove={() => void removeAccount()}
       />
     );
-  } else if (currentReading) {
-    content = (
-      <ReaderScreen
-        account={account}
-        folderPath={mailbox.folderPath}
-        header={currentReading}
-        canArchive={Boolean(mailbox.folderByRole('archive')) && mailbox.currentFolder?.role !== 'archive'}
-        onBack={() => setReading(null)}
-        onLoaded={mailbox.patchHeader}
-        onToggleFlag={(h) => void mailbox.toggleFlag(h)}
-        onMarkUnread={(h) => {
-          void mailbox.setSeen(h, false);
-          setReading(null);
-        }}
-        onArchive={(h) => {
-          setReading(null);
-          void mailbox.archive(h);
-        }}
-        onDelete={(h) => {
-          setReading(null);
-          void mailbox.remove(h);
-        }}
-        onCompose={openCompose}
-        onMailto={(address) => setDraft({ ...emptyDraft(), to: address })}
-      />
-    );
   } else {
+    const senderEmail = currentReading?.from.email.trim().toLowerCase() || '';
+    const senderTrusted = Boolean(senderEmail) && trusted.includes(senderEmail);
     content = (
-      <MailboxScreen
-        accounts={accounts}
-        account={account}
-        folders={mailbox.folders}
-        currentFolder={mailbox.currentFolder}
-        folderPath={mailbox.folderPath}
-        headers={mailbox.headers}
-        hasMore={mailbox.hasMore}
-        refreshing={mailbox.refreshing}
-        loadingMore={mailbox.loadingMore}
-        error={mailbox.error}
-        onRefresh={() => void mailbox.refresh()}
-        onLoadMore={() => void mailbox.loadMore()}
-        onSelectFolder={(path) => void mailbox.selectFolder(path)}
-        onSelectAccount={selectAccount}
-        onAddAccount={() => setScreen({ name: 'setup' })}
-        onOpenSettings={() => setScreen({ name: 'settings' })}
-        onOpen={setReading}
-        onToggleFlag={(h) => void mailbox.toggleFlag(h)}
-        onCompose={() => setDraft(emptyDraft())}
-      />
+      <>
+        {/* A lista continua montada por baixo da leitura: ao voltar, a posição e a busca continuam iguais */}
+        <MailboxScreen
+          accounts={accounts}
+          account={account}
+          folders={mailbox.folders}
+          currentFolder={mailbox.currentFolder}
+          folderPath={mailbox.folderPath}
+          headers={mailbox.headers}
+          hasMore={mailbox.hasMore}
+          refreshing={mailbox.refreshing}
+          loadingMore={mailbox.loadingMore}
+          error={mailbox.error}
+          serverResults={mailbox.serverResults}
+          serverTotal={mailbox.serverTotal}
+          serverSearching={mailbox.serverSearching}
+          prefs={prefs}
+          canArchive={canArchive}
+          onRefresh={() => void mailbox.refresh()}
+          onLoadMore={() => void mailbox.loadMore()}
+          onServerSearch={(s) => void mailbox.searchServer(s)}
+          onClearServerResults={mailbox.clearServerResults}
+          onSelectFolder={(path) => void mailbox.selectFolder(path)}
+          onSelectAccount={selectAccount}
+          onAddAccount={() => setScreen({ name: 'setup' })}
+          onOpenSettings={() => setScreen({ name: 'settings' })}
+          onOpen={setReading}
+          onCompose={() => setDraft(emptyDraft(signature))}
+          onSetSeen={(list, seen) => void mailbox.setSeenMany(list, seen)}
+          onSetFlagged={(list, flagged) => void mailbox.setFlaggedMany(list, flagged)}
+          onArchive={mailbox.archiveMany}
+          onDelete={mailbox.removeMany}
+          onMove={mailbox.moveMany}
+        />
+        {currentReading && (
+          <div className="fixed inset-0 z-40">
+            <ReaderScreen
+              account={account}
+              folderPath={mailbox.folderPath}
+              folderRole={mailbox.currentFolder?.role}
+              header={currentReading}
+              canArchive={canArchive}
+              signature={signature}
+              autoImages={senderTrusted || (prefs.imagesOnWifi && onWifi)}
+              senderTrusted={senderTrusted}
+              onTrustSender={(trust) => trustSender(currentReading.from.email, trust)}
+              unsubscribedAt={unsubscribed[senderEmail]}
+              onUnsubscribed={() => markUnsubscribed(currentReading.from.email)}
+              notify={notify}
+              onBack={() => setReading(null)}
+              onLoaded={mailbox.patchHeader}
+              onToggleFlag={(h) => void mailbox.toggleFlag(h)}
+              onMarkUnread={(h) => {
+                void mailbox.setSeen(h, false);
+                setReading(null);
+              }}
+              onArchive={(h) => {
+                setReading(null);
+                mailbox.archive(h);
+              }}
+              onDelete={(h) => {
+                setReading(null);
+                mailbox.remove(h);
+              }}
+              onCompose={openCompose}
+              onMailto={(address) => setDraft({ ...emptyDraft(signature), to: address })}
+            />
+          </div>
+        )}
+      </>
     );
   }
 
@@ -211,7 +348,7 @@ export const App: React.FC = () => {
           }}
         />
       )}
-      <Toast message={toast} onClose={() => setToast(null)} />
+      <Snackbar snack={snack} onClose={closeSnack} bottom={currentReading && screen.name === 'mailbox' ? 150 : 96} />
     </>
   );
 };

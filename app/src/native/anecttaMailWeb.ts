@@ -54,10 +54,23 @@ function demoMailbox(owner: string): Record<string, DemoMessage[]> {
       body: { uid, text, html, attachments: [] },
     };
   };
+  const meeting = make('Marina Duarte', 'marina.duarte@exemplo.com.br', 'Reunião de alinhamento do projeto',
+    'Olá,\n\nPodemos fazer a reunião na sexta-feira às 14h? Segue a pauta em anexo.\n\nAbraços,\nMarina', 1,
+    { hasAttachments: true });
+  meeting.body.attachments = [
+    { partId: '2', name: 'pauta-reuniao.pdf', contentType: 'application/pdf', size: 48_213, inline: false },
+  ];
+  const newsletter = make('Novidades Exemplo', 'news@novidades-exemplo.com', 'As novidades desta semana',
+    'Confira as novidades desta semana.', 6, {},
+    '<h2 style="color:#1d4ed8">Novidades da semana</h2><p>Confira os destaques.</p>' +
+      '<p><img src="https://novidades-exemplo.com/banner.png" width="600" height="200" alt="Banner"></p>' +
+      '<p><img src="https://novidades-exemplo.com/abertura.gif" width="1" height="1"></p>');
+  newsletter.body.listUnsubscribe =
+    '<mailto:sair@novidades-exemplo.com?subject=sair>, <https://novidades-exemplo.com/sair/123>';
+  newsletter.body.listUnsubscribePost = 'List-Unsubscribe=One-Click';
   const inbox = [
-    make('Marina Duarte', 'marina.duarte@exemplo.com.br', 'Reunião de alinhamento do projeto',
-      'Olá,\n\nPodemos fazer a reunião na sexta-feira às 14h? Segue a pauta em anexo.\n\nAbraços,\nMarina', 1,
-      { hasAttachments: true }),
+    meeting,
+    newsletter,
     make('Financeiro Exemplo', 'cobranca@exemplo.com.br', 'Fatura de dezembro disponível',
       'Sua fatura no valor de R$ 389,90 vence em 05/12.', 3, { seen: true },
       '<p>Sua fatura no valor de <b>R$ 389,90</b> vence em <b>05/12</b>.</p>' +
@@ -178,6 +191,40 @@ export class AnecttaMailWeb extends WebPlugin implements AnecttaMailPlugin {
       uidValidity: 1,
       total: all.length,
       hasMore: older.length > page.length,
+      messages: page.map((m) => ({ ...m.header })),
+    };
+  }
+
+  async searchHeaders(o: {
+    account: AccountPayload;
+    folder: string;
+    text?: string;
+    unseen?: boolean;
+    flagged?: boolean;
+    limit?: number;
+  }): Promise<HeaderPage> {
+    await this.delay();
+    this.ensureAuth(o.account);
+    const q = (o.text || '').trim().toLowerCase();
+    if (!q && !o.unseen && !o.flagged) throw new Error('Informe o que buscar.');
+    const found = [...(this.box(o.account)[o.folder] || [])]
+      .filter((m) => {
+        const h = m.header;
+        if (o.unseen && h.seen) return false;
+        if (o.flagged && !h.flagged) return false;
+        if (!q) return true;
+        return [h.from.name, h.from.email, h.subject, ...h.to.map((t) => t.email), m.body.text]
+          .join(' ')
+          .toLowerCase()
+          .includes(q);
+      })
+      .sort((a, b) => b.header.uid - a.header.uid);
+    const page = found.slice(0, o.limit || 50);
+    return {
+      folder: o.folder,
+      uidValidity: 1,
+      total: found.length,
+      hasMore: found.length > page.length,
       messages: page.map((m) => ({ ...m.header })),
     };
   }

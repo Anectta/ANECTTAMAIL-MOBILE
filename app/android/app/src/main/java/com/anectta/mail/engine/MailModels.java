@@ -46,6 +46,8 @@ public final class MailModels {
         public Address from = new Address();
         public List<Address> to = new ArrayList<>();
         public List<Address> cc = new ArrayList<>();
+        /** Para onde vão as respostas (Reply-To; sem ele, o próprio remetente). */
+        public List<Address> replyTo = new ArrayList<>();
         public String subject = "";
         public long dateMillis;
         public boolean seen;
@@ -77,6 +79,10 @@ public final class MailModels {
         public String text = "";
         public String html = "";
         public List<AttachmentInfo> attachments = new ArrayList<>();
+        /** Cabeçalho List-Unsubscribe (newsletters), sem quebras de linha. */
+        public String listUnsubscribe = "";
+        /** Cabeçalho List-Unsubscribe-Post ("List-Unsubscribe=One-Click"). */
+        public String listUnsubscribePost = "";
     }
 
     public static final class OutgoingMessage {

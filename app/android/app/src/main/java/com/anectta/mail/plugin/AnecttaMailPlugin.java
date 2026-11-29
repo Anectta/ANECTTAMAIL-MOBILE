@@ -169,15 +169,21 @@ public class AnecttaMailPlugin extends Plugin {
                     call.getString("folder", "INBOX"),
                     call.getInt("limit", 40),
                     longOf(call.getData().opt("beforeUid")));
-            JSArray msgs = new JSArray();
-            for (MailModels.MessageHeader h : page.messages) msgs.put(headerJson(h));
-            JSObject r = new JSObject();
-            r.put("folder", page.folderPath);
-            r.put("uidValidity", page.uidValidity);
-            r.put("total", page.total);
-            r.put("hasMore", page.hasMore);
-            r.put("messages", msgs);
-            return r;
+            return pageJson(page);
+        });
+    }
+
+    @PluginMethod
+    public void searchHeaders(PluginCall call) {
+        runAsync(call, () -> {
+            MailModels.HeaderPage page = engine.searchHeaders(
+                    accountFrom(call),
+                    call.getString("folder", "INBOX"),
+                    call.getString("text", ""),
+                    Boolean.TRUE.equals(call.getBoolean("unseen", false)),
+                    Boolean.TRUE.equals(call.getBoolean("flagged", false)),
+                    call.getInt("limit", 50));
+            return pageJson(page);
         });
     }
 
@@ -204,6 +210,8 @@ public class AnecttaMailPlugin extends Plugin {
             r.put("text", b.text);
             r.put("html", b.html);
             r.put("attachments", atts);
+            r.put("listUnsubscribe", b.listUnsubscribe);
+            r.put("listUnsubscribePost", b.listUnsubscribePost);
             return r;
         });
     }
@@ -263,6 +271,18 @@ public class AnecttaMailPlugin extends Plugin {
 
     // ------------------------------------------------------------------ conversões
 
+    private static JSObject pageJson(MailModels.HeaderPage page) throws JSONException {
+        JSArray msgs = new JSArray();
+        for (MailModels.MessageHeader h : page.messages) msgs.put(headerJson(h));
+        JSObject r = new JSObject();
+        r.put("folder", page.folderPath);
+        r.put("uidValidity", page.uidValidity);
+        r.put("total", page.total);
+        r.put("hasMore", page.hasMore);
+        r.put("messages", msgs);
+        return r;
+    }
+
     private static JSObject headerJson(MailModels.MessageHeader h) throws JSONException {
         JSObject o = new JSObject();
         o.put("uid", h.uid);
@@ -276,6 +296,9 @@ public class AnecttaMailPlugin extends Plugin {
         JSArray cc = new JSArray();
         for (MailModels.Address a : h.cc) cc.put(addressJson(a));
         o.put("cc", cc);
+        JSArray replyTo = new JSArray();
+        for (MailModels.Address a : h.replyTo) replyTo.put(addressJson(a));
+        o.put("replyTo", replyTo);
         o.put("subject", h.subject);
         o.put("date", h.dateMillis);
         o.put("seen", h.seen);

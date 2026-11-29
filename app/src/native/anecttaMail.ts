@@ -28,6 +28,15 @@ export interface AnecttaMailPlugin {
     limit?: number;
     beforeUid?: number;
   }): Promise<HeaderPage>;
+  /** Busca no servidor (texto no remetente, destinatário, assunto e corpo; e/ou não lidas, estrela). */
+  searchHeaders(options: {
+    account: AccountPayload;
+    folder: string;
+    text?: string;
+    unseen?: boolean;
+    flagged?: boolean;
+    limit?: number;
+  }): Promise<HeaderPage>;
   fetchBody(options: {
     account: AccountPayload;
     folder: string;

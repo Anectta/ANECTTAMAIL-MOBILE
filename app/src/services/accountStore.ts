@@ -1,5 +1,6 @@
 import { Preferences } from '@capacitor/preferences';
 import { AnecttaMail } from '@/native/anecttaMail';
+import { signatureKey } from '@/services/prefsStore';
 import type { MailAccount, MailFolderInfo, MessageHeader, Security } from '@/types/mail';
 
 /**
@@ -68,7 +69,7 @@ export const accountStore = {
     await writeJson(KEYS.HEADERS(accountId, folder), headers.slice(0, MAX_CACHED_HEADERS));
   },
 
-  /** Apaga tudo de uma conta: senha do cofre, pastas e cabeçalhos em cache. */
+  /** Apaga tudo de uma conta: senha do cofre, pastas, cabeçalhos em cache e assinatura. */
   async removeAccountData(accountId: string): Promise<void> {
     try {
       await AnecttaMail.removeAccountPassword({ accountId });
@@ -78,7 +79,12 @@ export const accountStore = {
     const { keys } = await Preferences.keys();
     await Promise.all(
       keys
-        .filter((k) => k === KEYS.FOLDERS(accountId) || k.startsWith(`anectta_mobile_headers_v3_${accountId}_`))
+        .filter(
+          (k) =>
+            k === KEYS.FOLDERS(accountId) ||
+            k === signatureKey(accountId) ||
+            k.startsWith(`anectta_mobile_headers_v3_${accountId}_`)
+        )
         .map((key) => Preferences.remove({ key }))
     );
   },
