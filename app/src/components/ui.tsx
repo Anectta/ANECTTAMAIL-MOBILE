@@ -161,6 +161,26 @@ export const FolderSheet: React.FC<{
   </div>
 );
 
+/** "Ágil • Seguro • Conectado" com os pontos azuis da marca (como no desktop). */
+export const BrandTagline: React.FC<{ className?: string }> = ({ className = 'text-xs text-text-secondary' }) => {
+  const dot = (
+    <span
+      style={{ backgroundColor: '#00a8ff' }}
+      className="w-1.5 h-1.5 rounded-full shadow-[0_0_6px_rgba(0,168,255,0.9)] shrink-0"
+      aria-hidden
+    />
+  );
+  return (
+    <div className={`flex items-center justify-center gap-2 tracking-wide ${className}`}>
+      <span>Ágil</span>
+      {dot}
+      <span>Seguro</span>
+      {dot}
+      <span>Conectado</span>
+    </div>
+  );
+};
+
 export const Spinner: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <span
     className={`inline-block rounded-full border-2 border-current border-t-transparent animate-spin ${className}`}

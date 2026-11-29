@@ -10,6 +10,7 @@ import type {
   SendResult,
 } from '@/types/mail';
 import type { NotifyConfig } from '@/utils/notify';
+import type { AccountTestResult, DiscoveryResult } from '@/utils/accountSetup';
 
 /** Situação dos avisos no aparelho. */
 export interface NotificationStatus {
@@ -45,6 +46,13 @@ export interface AnecttaMailPlugin {
   hasAccountPassword(options: { accountId: string }): Promise<{ has: boolean }>;
 
   testConnection(options: { account: AccountPayload }): Promise<{ message: string }>;
+  /**
+   * Configuração automática: descobre os servidores pelo e-mail (provedor conhecido, base pública,
+   * configuração do domínio, registro MX ou teste de portas). Só o domínio sai do aparelho.
+   */
+  discoverSettings(options: { email: string }): Promise<DiscoveryResult>;
+  /** Teste completo: entrada (IMAP) e saída (SMTP) separadamente, com a explicação de cada problema. */
+  testAccount(options: { account: AccountPayload }): Promise<AccountTestResult>;
   listFolders(options: { account: AccountPayload }): Promise<{ folders: MailFolderInfo[] }>;
   fetchHeaders(options: {
     account: AccountPayload;

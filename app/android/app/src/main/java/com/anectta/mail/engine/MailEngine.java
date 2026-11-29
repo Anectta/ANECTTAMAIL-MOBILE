@@ -1083,7 +1083,7 @@ public final class MailEngine {
             msg.setSentDate(new Date());
             if (out.inReplyTo != null && !out.inReplyTo.isEmpty()) msg.setHeader("In-Reply-To", out.inReplyTo);
             if (out.references != null && !out.references.isEmpty()) msg.setHeader("References", out.references);
-            msg.setHeader("X-Mailer", "Anectta MAIL Mobile");
+            msg.setHeader("X-Mailer", "alloM@il Mobile");
             String text = out.text == null ? "" : out.text;
             String html = out.html == null ? "" : out.html;
             MimeMultipart alt = null;

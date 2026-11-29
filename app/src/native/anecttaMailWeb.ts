@@ -1,5 +1,6 @@
 import { WebPlugin } from '@capacitor/core';
 import type { NotifyConfig } from '@/utils/notify';
+import type { AccountTestResult, DiscoveryResult } from '@/utils/accountSetup';
 import type { AccountPayload, AnecttaMailPlugin, NotificationStatus } from './anecttaMail';
 import type {
   HeaderPage,
@@ -216,6 +217,77 @@ export class AnecttaMailWeb extends WebPlugin implements AnecttaMailPlugin {
     this.ensureAuth(o.account);
     const total = this.box(o.account).INBOX.length;
     return { message: `Conexão bem-sucedida (demonstração). Caixa de Entrada com ${total} mensagens.` };
+  }
+
+  /**
+   * Demonstração da configuração automática: provedores conhecidos; "...@empresa-exemplo.com.br"
+   * hospedado no Google (registro MX); "...@semservidor.com.br" não encontrado; outros domínios
+   * pelo teste de portas.
+   */
+  async discoverSettings(o: { email: string }): Promise<DiscoveryResult> {
+    await new Promise((r) => setTimeout(r, 900));
+    const domain = (o.email.split('@')[1] || '').trim().toLowerCase();
+    const known: Record<string, Partial<DiscoveryResult>> = {
+      'gmail.com': { providerId: 'gmail', providerName: 'Google (Gmail / Google Workspace)', oauth: 'google', appPassword: true },
+      'outlook.com': { providerId: 'outlook', providerName: 'Microsoft (Outlook.com / Hotmail)', oauth: 'microsoft' },
+      'hotmail.com': { providerId: 'outlook', providerName: 'Microsoft (Outlook.com / Hotmail)', oauth: 'microsoft' },
+      'yahoo.com.br': { providerId: 'yahoo', providerName: 'Yahoo', appPassword: true },
+      'uol.com.br': { providerId: 'uol', providerName: 'UOL' },
+      'terra.com.br': { providerId: 'terra', providerName: 'Terra' },
+      'bol.com.br': { providerId: 'bol', providerName: 'BOL' },
+    };
+    if (known[domain]) return { found: true, source: 'provedor-conhecido', trail: ['demonstração'], ...known[domain] };
+    if (domain === 'empresa-exemplo.com.br') {
+      return {
+        found: true,
+        source: 'registro-mx',
+        providerId: 'gmail',
+        providerName: 'Google (Gmail / Google Workspace)',
+        oauth: 'google',
+        appPassword: true,
+        trail: ['MX do domínio: aspmx.l.google.com'],
+      };
+    }
+    if (!domain.includes('.') || domain === 'semservidor.com.br') {
+      return { found: false, trail: ['nenhum servidor comum respondeu'] };
+    }
+    return {
+      found: true,
+      source: 'teste-de-portas',
+      providerName: domain,
+      incoming: { protocol: 'imap', host: `mail.${domain}`, port: 993, security: 'ssl' },
+      outgoing: { protocol: 'smtp', host: `smtp.${domain}`, port: 587, security: 'starttls' },
+      trail: ['servidores responderam (demonstração)'],
+    };
+  }
+
+  /** Demonstração do teste: senha "erro" falha na entrada; senha "smtp" falha só no envio. */
+  async testAccount(o: { account: AccountPayload }): Promise<AccountTestResult> {
+    await new Promise((r) => setTimeout(r, 800));
+    const pwd = o.account.password || this.passwords.get(o.account.id) || '';
+    const okIn = { ok: true, message: `Recebimento OK (IMAP) — ${this.box(o.account).INBOX.length} mensagens na Caixa de Entrada.` };
+    const okOut = { ok: true, message: 'Envio OK (SMTP) — login aceito.' };
+    if (pwd === 'erro') {
+      const fail = (kind: string) => ({
+        ok: false,
+        code: 'auth',
+        message: `Usuário ou senha incorretos no servidor de ${kind}.`,
+        hint: 'Confira a senha (letras maiúsculas/minúsculas) e se o usuário é o e-mail completo.',
+      });
+      return { incoming: fail('entrada'), outgoing: fail('saída') };
+    }
+    if (pwd === 'smtp') {
+      return {
+        incoming: okIn,
+        outgoing: {
+          ok: false,
+          code: 'tls-mismatch',
+          message: `Tipo de segurança não combina com a porta ${o.account.smtpPort} do servidor de saída.`,
+          hint: 'Para SMTP: porta 465 usa SSL/TLS e porta 587 usa STARTTLS. Use "Usar padrões".',
+        },
+      };
+    }
+    return { incoming: okIn, outgoing: okOut };
   }
 
   async listFolders(o: { account: AccountPayload }): Promise<{ folders: MailFolderInfo[] }> {

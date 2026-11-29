@@ -1,6 +1,6 @@
-# Anectta MAIL Mobile (Android)
+# alloM@il Mobile (Android)
 
-Cliente de e-mail do Anectta MAIL para celular. **Conexão direta**: o aparelho conversa com o servidor de e-mail do usuário (IMAP para ler, SMTP para enviar). Não existe servidor intermediário da Anectta.
+Cliente de e-mail alloM@il (by anectta) para celular. **Conexão direta**: o aparelho conversa com o servidor de e-mail do usuário (IMAP para ler, SMTP para enviar). Não existe servidor intermediário da Anectta.
 
 - A senha de cada conta fica cifrada no **Android Keystore** (AES-256-GCM). Ela nunca sai do aparelho.
 - O app funciona com qualquer provedor IMAP/SMTP, como Gmail, Outlook, Yahoo, iCloud, Locaweb, UOL, BOL, Terra, Zoho ou um servidor próprio.
@@ -12,12 +12,14 @@ app/
   src/                      App (React 18 + Tailwind + Vite, dentro do Capacitor)
     native/anecttaMail.ts   Ponte para o motor nativo (+ caixa de demonstração no navegador)
     hooks/useMailbox.ts     Pastas, lista, carregar mais e ações (lido, estrela, arquivar, excluir)
-    screens/                Cadastro de conta, caixa, leitura, escrever, configurações
-    services/               Provedores conhecidos e armazenamento local (sem senha)
-    shared/                 Cópias de código do Anectta MAIL Desktop (ex.: modo escuro inteligente);
-                            um teste confere que continuam iguais às do desktop
+    screens/                Assistente de conta, caixa, leitura, escrever, configurações
+    services/               Armazenamento local (sem senha)
+    shared/                 Cópias de código do alloM@il Desktop (ex.: modo escuro inteligente,
+                            portas e "Mais provedores"); um teste confere que continuam iguais
+                            às do desktop (inclusive o logo e o ícone em src/assets)
   android/app/src/main/java/com/anectta/mail/
-    engine/                 Motor de e-mail em Java puro (Angus Mail): IMAP/SMTP
+    engine/                 Motor de e-mail em Java puro (Angus Mail): IMAP/SMTP, descoberta
+                            automática de servidores e teste detalhado da conta
     plugin/                 Plugin Capacitor "AnecttaMail" + cofre de senhas (Keystore)
   android/app/src/test/     Testes do motor contra servidor IMAP/SMTP em memória (GreenMail)
 ```

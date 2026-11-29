@@ -21,7 +21,8 @@ import {
   X,
 } from 'lucide-react';
 import logoImg from '@/assets/logo.png';
-import { Avatar, FOLDER_VISUAL, FolderSheet, Spinner, folderLabel } from '@/components/ui';
+import { BrandWordmark } from '@/components/BrandLogo';
+import { Avatar, BrandTagline, FOLDER_VISUAL, FolderSheet, Spinner, folderLabel } from '@/components/ui';
 import { SwipeRow, type SwipeVisual } from '@/components/SwipeRow';
 import { useBackHandler } from '@/hooks/useBackHandler';
 import { isDemoMode } from '@/native/anecttaMail';
@@ -570,12 +571,9 @@ export const MailboxScreen: React.FC<Props> = (p) => {
       {drawerOpen && (
         <div className="fixed inset-0 z-50 flex">
           <nav className="w-[84%] max-w-xs h-full bg-bg-sidebar border-r border-border-subtle flex flex-col safe-top safe-bottom">
-            <div className="flex items-center gap-2.5 px-4 py-4 border-b border-border-subtle">
-              <img src={logoImg} alt="" className="w-8 h-8 object-contain" />
-              <div>
-                <p className="text-sm font-bold leading-none">Anectta MAIL</p>
-                <p className="text-[11px] text-text-muted mt-1">Ágil · Seguro · Conectado</p>
-              </div>
+            <div className="flex flex-col items-center px-4 pt-4 pb-3 border-b border-border-subtle">
+              <BrandWordmark className="text-[22px]" />
+              <BrandTagline className="mt-1 text-[11px] text-text-secondary" />
             </div>
 
             <div className="flex-1 overflow-y-auto py-2">

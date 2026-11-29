@@ -122,6 +122,20 @@ html[data-theme='slate-teal'] .bg-accent-soft {
   background-color: color-mix(in srgb, var(--accent-primary) 12%, transparent);
 }
 
+/* Logo alloM@il: letras brancas nos temas escuros, letras escuras no tema claro (como no desktop) */
+.brand-wm-white {
+  display: inline-block;
+}
+.brand-wm-dark {
+  display: none;
+}
+html[data-theme='slate-teal'] .brand-wm-white {
+  display: none;
+}
+html[data-theme='slate-teal'] .brand-wm-dark {
+  display: inline-block;
+}
+
 /* Editor de e-mail: formatação visível enquanto escreve */
 .rich-editor {
   outline: none;

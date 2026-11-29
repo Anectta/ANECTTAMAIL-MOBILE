@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-import { Snackbar, Spinner, type SnackState } from '@/components/ui';
+import logoImg from '@/assets/logo.png';
+import { BrandWordmark } from '@/components/BrandLogo';
+import { BrandTagline, Snackbar, Spinner, type SnackState } from '@/components/ui';
 import { runBackHandler } from '@/hooks/useBackHandler';
 import { UNDO_MS, useMailbox, type MailView } from '@/hooks/useMailbox';
 import { useOnWifi } from '@/hooks/useOnWifi';
@@ -37,7 +39,7 @@ type Screen =
   | { name: 'settings' };
 
 /**
- * Anectta MAIL Mobile — cliente de e-mail com conexão direta IMAP/SMTP (sem servidor
+ * alloM@il Mobile — cliente de e-mail com conexão direta IMAP/SMTP (sem servidor
  * intermediário): o aparelho conversa direto com o provedor do usuário.
  */
 export const App: React.FC = () => {
@@ -303,14 +305,20 @@ export const App: React.FC = () => {
   }, [pendingOpen, ready, accounts, view, notify, selectAccount]);
 
   const handleSaved = useCallback(
-    async (saved: MailAccount) => {
+    async (saved: MailAccount, tested = true) => {
       const exists = accounts.some((a) => a.id === saved.id);
       const next = exists ? accounts.map((a) => (a.id === saved.id ? saved : a)) : [...accounts, saved];
       setAccounts(next);
       await accountStore.saveAccounts(next);
       selectAccount(saved.id);
       setScreen({ name: 'mailbox' });
-      notify(exists ? 'Conta atualizada.' : 'Conta conectada!');
+      notify(
+        !tested
+          ? 'Conta salva sem teste. Se algo não funcionar, ajuste em Configurações.'
+          : exists
+            ? 'Conta atualizada.'
+            : 'Conta conectada!'
+      );
       if (exists) void mailbox.refresh();
     },
     [accounts, mailbox, notify, selectAccount]
@@ -453,9 +461,13 @@ export const App: React.FC = () => {
 
   let content: React.ReactNode;
   if (screen.name === 'loading') {
+    // Abertura com a marca (como a tela de abertura do desktop)
     content = (
-      <div className="h-full flex items-center justify-center bg-bg-app text-accent">
-        <Spinner className="w-8 h-8" />
+      <div className="h-full flex flex-col items-center justify-center gap-3 bg-bg-app text-text-primary">
+        <img src={logoImg} alt="" className="w-20 h-20 object-contain drop-shadow-[0_0_16px_rgba(0,168,255,0.45)]" />
+        <BrandWordmark className="text-[30px]" />
+        <BrandTagline />
+        <Spinner className="w-6 h-6 mt-4 text-accent" />
       </div>
     );
   } else if (screen.name === 'setup' || !account) {
@@ -467,7 +479,7 @@ export const App: React.FC = () => {
         onCancel={() =>
           setScreen(screen.name === 'setup' && screen.editing ? { name: 'settings' } : { name: 'mailbox' })
         }
-        onSaved={(a) => void handleSaved(a)}
+        onSaved={(a, info) => void handleSaved(a, info.tested)}
       />
     );
   } else if (screen.name === 'settings') {

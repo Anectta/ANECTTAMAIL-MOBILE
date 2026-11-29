@@ -24,6 +24,8 @@ import androidx.activity.result.ActivityResult;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 
+import com.anectta.mail.engine.AccountDiscovery;
+import com.anectta.mail.engine.AccountCheck;
 import com.anectta.mail.engine.MailAccount;
 import com.anectta.mail.engine.MailEngine;
 import com.anectta.mail.engine.MailErrors;
@@ -72,6 +74,8 @@ public class AnecttaMailPlugin extends Plugin {
     private final MailEngine engine = new MailEngine();
     /** Uma operação de rede por vez: simples, previsível e sem disputa pela conexão IMAP. */
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    /** Descoberta de servidores e teste de conta: conexões próprias, sem esperar a fila acima. */
+    private final ExecutorService setup = Executors.newCachedThreadPool();
     private SecureVault vault;
 
     @Override
@@ -107,6 +111,7 @@ public class AnecttaMailPlugin extends Plugin {
     protected void handleOnDestroy() {
         io.execute(engine::closeAll);
         io.shutdown();
+        setup.shutdownNow();
     }
 
     private static String pwdKey(String accountId) {
@@ -118,7 +123,11 @@ public class AnecttaMailPlugin extends Plugin {
     }
 
     private void runAsync(PluginCall call, Task task) {
-        io.execute(() -> {
+        runOn(io, call, task);
+    }
+
+    private void runOn(ExecutorService executor, PluginCall call, Task task) {
+        executor.execute(() -> {
             try {
                 JSObject result = task.run();
                 call.resolve(result == null ? new JSObject() : result);
@@ -204,6 +213,64 @@ public class AnecttaMailPlugin extends Plugin {
             r.put("message", engine.testConnection(a));
             return r;
         });
+    }
+
+    /**
+     * Configuração automática: descobre os servidores pelo e-mail (provedor conhecido, base
+     * pública, domínio, registro MX ou teste de portas). Só o domínio sai do aparelho.
+     */
+    @PluginMethod
+    public void discoverSettings(PluginCall call) {
+        String email = call.getString("email", "");
+        runOn(setup, call, () -> {
+            AccountDiscovery.Result d = new AccountDiscovery().discover(email);
+            JSObject r = new JSObject();
+            r.put("found", d.found);
+            if (!d.source.isEmpty()) r.put("source", d.source);
+            if (!d.providerId.isEmpty()) r.put("providerId", d.providerId);
+            if (!d.providerName.isEmpty()) r.put("providerName", d.providerName);
+            if (d.incoming != null) r.put("incoming", serverJson(d.incoming));
+            if (d.outgoing != null) r.put("outgoing", serverJson(d.outgoing));
+            if (!d.oauth.isEmpty()) r.put("oauth", d.oauth);
+            r.put("appPassword", d.appPassword);
+            r.put("pop3Only", d.pop3Only);
+            JSArray trail = new JSArray();
+            for (String line : d.trail) trail.put(line);
+            r.put("trail", trail);
+            return r;
+        });
+    }
+
+    /** Teste completo: entrada e saída separadamente, com explicação de cada problema. */
+    @PluginMethod
+    public void testAccount(PluginCall call) {
+        runOn(setup, call, () -> {
+            AccountCheck.Result t = AccountCheck.run(accountFrom(call));
+            JSObject r = new JSObject();
+            r.put("incoming", stepJson(t.incoming));
+            r.put("outgoing", stepJson(t.outgoing));
+            return r;
+        });
+    }
+
+    private static JSObject serverJson(AccountDiscovery.ServerSpec s) {
+        JSObject o = new JSObject();
+        o.put("protocol", s.protocol);
+        o.put("host", s.host);
+        o.put("port", s.port);
+        o.put("security", s.security);
+        return o;
+    }
+
+    private static JSObject stepJson(AccountCheck.Step s) {
+        JSObject o = new JSObject();
+        o.put("ok", s.ok);
+        o.put("message", s.message);
+        if (!s.hint.isEmpty()) o.put("hint", s.hint);
+        if (!s.helpUrl.isEmpty()) o.put("helpUrl", s.helpUrl);
+        if (!s.helpLabel.isEmpty()) o.put("helpLabel", s.helpLabel);
+        if (!s.code.isEmpty()) o.put("code", s.code);
+        return o;
     }
 
     @PluginMethod
