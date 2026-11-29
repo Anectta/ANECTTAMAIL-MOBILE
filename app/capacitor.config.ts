@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.anectta.mail',
+  appId: 'br.com.allomail',
   appName: 'alloM@il',
   webDir: 'dist',
   backgroundColor: '#060a12',

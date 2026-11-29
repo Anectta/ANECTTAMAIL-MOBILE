@@ -28,7 +28,7 @@ public final class Notifier {
     public static final String CHANNEL_IMPORTANT = "importantes";
     public static final String CHANNEL_STATUS = "acoes";
     /** Abrir o app direto na mensagem do aviso. */
-    public static final String ACTION_OPEN = "com.anectta.mail.OPEN_MESSAGE";
+    public static final String ACTION_OPEN = "br.com.allomail.OPEN_MESSAGE";
     public static final String KEY_REPLY = "texto_resposta";
 
     public static void ensureChannels(Context ctx) {

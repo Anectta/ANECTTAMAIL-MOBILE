@@ -18,9 +18,9 @@ import androidx.work.WorkManager;
  */
 public class NotificationActionReceiver extends BroadcastReceiver {
 
-    public static final String ACTION_READ = "com.anectta.mail.action.LIDA";
-    public static final String ACTION_ARCHIVE = "com.anectta.mail.action.ARQUIVAR";
-    public static final String ACTION_REPLY = "com.anectta.mail.action.RESPONDER";
+    public static final String ACTION_READ = "br.com.allomail.action.LIDA";
+    public static final String ACTION_ARCHIVE = "br.com.allomail.action.ARQUIVAR";
+    public static final String ACTION_REPLY = "br.com.allomail.action.RESPONDER";
     private static final int MAX_REPLY = 5000;
 
     private static String extra(Intent intent, String key) {
