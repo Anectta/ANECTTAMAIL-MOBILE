@@ -28,6 +28,11 @@ public final class SecureVault {
 
     private final SharedPreferences prefs;
 
+    /** Nome com que a senha de cada conta fica guardada no cofre. */
+    public static String passwordKey(String accountId) {
+        return "pwd:" + accountId;
+    }
+
     public SecureVault(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }

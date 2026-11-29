@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  Bell,
   Check,
   CheckCheck,
   FolderInput,
@@ -61,6 +62,10 @@ interface Props {
   onArchive: (list: MessageHeader[]) => void;
   onDelete: (list: MessageHeader[]) => void;
   onMove: (list: MessageHeader[], toFolder: string) => void;
+  /** Convite (uma vez) para ligar os avisos de e-mail novo. */
+  showNotifyPrompt: boolean;
+  onEnableNotify: () => void;
+  onDismissNotifyPrompt: () => void;
 }
 
 function swipeVisual(eff: EffectiveSwipe, h: MessageHeader): SwipeVisual {
@@ -315,6 +320,26 @@ export const MailboxScreen: React.FC<Props> = (p) => {
         >
           {p.error} <span className="underline">Tentar de novo</span>
         </button>
+      )}
+
+      {p.showNotifyPrompt && !selectionMode && (
+        <div className="mx-3 mt-2 px-3.5 py-3 rounded-xl bg-accent-soft border border-border-subtle text-xs space-y-2">
+          <p className="flex items-start gap-2">
+            <Bell className="w-4 h-4 text-brand-400 shrink-0 mt-0.5" />
+            <span>
+              <strong className="text-sm">Avisar quando chegar e-mail?</strong>
+              <br />O celular confere sozinho, mesmo com o app fechado, direto com o seu provedor.
+            </span>
+          </p>
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={p.onDismissNotifyPrompt} className="px-3 py-1.5 rounded-lg text-text-secondary">
+              Agora não
+            </button>
+            <button type="button" onClick={p.onEnableNotify} className="px-3 py-1.5 rounded-lg bg-accent text-white font-semibold">
+              Ativar avisos
+            </button>
+          </div>
+        </div>
       )}
 
       {p.serverResults && (

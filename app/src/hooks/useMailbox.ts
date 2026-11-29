@@ -10,7 +10,7 @@ import {
   type PendingAction,
   type PendingKind,
 } from '@/services/pendingActions';
-import type { FolderRole, MailAccount, MailFolderInfo, MessageHeader, ServerSearch } from '@/types/mail';
+import type { FolderRole, HeaderPage, MailAccount, MailFolderInfo, MessageHeader, ServerSearch } from '@/types/mail';
 
 const PAGE_SIZE = 40;
 const SEARCH_LIMIT = 100;
@@ -42,8 +42,12 @@ interface PendingState {
 export function useMailbox(
   account: MailAccount | null,
   notify: (msg: string) => void,
-  offerUndo: (msg: string, undo: () => void) => void
+  offerUndo: (msg: string, undo: () => void) => void,
+  /** A Caixa de Entrada de uma conta acabou de ser atualizada do servidor (para os avisos). */
+  onInboxLoaded?: (account: MailAccount, page: HeaderPage) => void
 ) {
+  const onInboxLoadedRef = useRef(onInboxLoaded);
+  onInboxLoadedRef.current = onInboxLoaded;
   const [folders, setFolders] = useState<MailFolderInfo[]>([]);
   const [folderPath, setFolderPath] = useState('INBOX');
   const [headers, setHeaders] = useState<MessageHeader[]>([]);
@@ -170,6 +174,7 @@ export function useMailbox(
       setHeaders(merged);
       setHasMore(page.hasMore);
       persist(merged);
+      if (path.toUpperCase() === 'INBOX') onInboxLoadedRef.current?.(acc, page);
     },
     [persist]
   );

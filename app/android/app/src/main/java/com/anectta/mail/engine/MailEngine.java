@@ -6,6 +6,7 @@ import com.anectta.mail.engine.MailModels.FolderInfo;
 import com.anectta.mail.engine.MailModels.HeaderPage;
 import com.anectta.mail.engine.MailModels.MessageBody;
 import com.anectta.mail.engine.MailModels.MessageHeader;
+import com.anectta.mail.engine.MailModels.NewMail;
 import com.anectta.mail.engine.MailModels.OutgoingAttachment;
 import com.anectta.mail.engine.MailModels.OutgoingMessage;
 import com.anectta.mail.engine.MailModels.SendResult;
@@ -476,6 +477,79 @@ public final class MailEngine {
             });
         } catch (MailException e) {
             throw e;
+        } catch (Exception e) {
+            throw new MailException(MailErrors.describe(e, "IMAP", a.imapHost, a.imapPort), e);
+        }
+    }
+
+    // ------------------------------------------------------------------ avisos de e-mail novo
+
+    private static long highestUid(IMAPFolder folder) throws MessagingException {
+        int count = folder.getMessageCount();
+        if (count <= 0) return 0;
+        return folder.getUID(folder.getMessage(count));
+    }
+
+    /**
+     * E-mails que chegaram depois de {@code lastUid}, do mais novo para o mais antigo. Na
+     * primeira vez (ou se a pasta foi recriada no servidor) só devolve o ponto de partida, sem
+     * mensagens: os e-mails antigos nunca viram aviso.
+     */
+    public NewMail fetchNewSince(MailAccount a, String folderPath, long uidValidity, long lastUid, int limit)
+            throws MailException {
+        final int max = Math.max(1, Math.min(limit, 50));
+        try {
+            return withStore(a, store -> {
+                IMAPFolder folder = (IMAPFolder) store.getFolder(folderPath);
+                folder.open(Folder.READ_ONLY);
+                try {
+                    NewMail out = new NewMail();
+                    out.uidValidity = folder.getUIDValidity();
+                    long highest = highestUid(folder);
+                    if (lastUid <= 0 || uidValidity != out.uidValidity) {
+                        out.baseline = true;
+                        out.lastUid = highest;
+                        return out;
+                    }
+                    out.lastUid = Math.max(lastUid, highest);
+                    if (highest <= lastUid) return out;
+                    // "UID n:*" sempre devolve ao menos a última mensagem: confere o UID de cada uma
+                    List<Message> fresh = new ArrayList<>();
+                    for (Message m : folder.getMessagesByUID(lastUid + 1, UIDFolder.MAXUID)) {
+                        if (m != null && !m.isExpunged() && folder.getUID(m) > lastUid) fresh.add(m);
+                    }
+                    if (fresh.size() > max) fresh = fresh.subList(fresh.size() - max, fresh.size());
+                    Message[] list = fresh.toArray(new Message[0]);
+                    folder.fetch(list, headerFetchProfile());
+                    for (Message m : list) out.messages.add(toHeader(folder, (MimeMessage) m));
+                    out.messages.sort((x, y) -> Long.compare(y.uid, x.uid));
+                    return out;
+                } finally {
+                    closeQuietly(folder, false);
+                }
+            });
+        } catch (MailException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new MailException(MailErrors.describe(e, "IMAP", a.imapHost, a.imapPort), e);
+        }
+    }
+
+    /** Cabeçalho de uma mensagem pelo UID (ex.: ao tocar num aviso); null se ela não existe mais. */
+    public MessageHeader fetchHeaderByUid(MailAccount a, String folderPath, long uid) throws MailException {
+        try {
+            return withStore(a, store -> {
+                IMAPFolder folder = (IMAPFolder) store.getFolder(folderPath);
+                folder.open(Folder.READ_ONLY);
+                try {
+                    Message m = folder.getMessageByUID(uid);
+                    if (m == null || m.isExpunged()) return null;
+                    folder.fetch(new Message[] {m}, headerFetchProfile());
+                    return toHeader(folder, (MimeMessage) m);
+                } finally {
+                    closeQuietly(folder, false);
+                }
+            });
         } catch (Exception e) {
             throw new MailException(MailErrors.describe(e, "IMAP", a.imapHost, a.imapPort), e);
         }

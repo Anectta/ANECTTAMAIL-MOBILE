@@ -1,13 +1,36 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type {
   HeaderPage,
   LocalFile,
   MailAccount,
   MailFolderInfo,
   MessageBody,
+  MessageHeader,
   OutgoingMessage,
   SendResult,
 } from '@/types/mail';
+import type { NotifyConfig } from '@/utils/notify';
+
+/** Situação dos avisos no aparelho. */
+export interface NotificationStatus {
+  /** Permissão do Android 13+ para mostrar avisos. */
+  permission: 'granted' | 'denied' | 'prompt';
+  /** A pessoa não desligou as notificações do app nos ajustes do Android. */
+  enabledInSystem: boolean;
+  /** O app está livre da economia de bateria (avisos chegam mais no horário). */
+  batteryUnrestricted: boolean;
+  /** Última verificação em segundo plano (0 = nunca). */
+  lastCheckMs: number;
+  /** Último erro por conta (ex.: senha recusada). */
+  errors: Record<string, string>;
+}
+
+/** Toque num aviso: abrir esta mensagem (uid 0 = só a Caixa de Entrada da conta). */
+export interface NotificationOpened {
+  accountId: string;
+  folder: string;
+  uid: number;
+}
 
 /** Conta enviada ao motor nativo; `password` só vai ao testar/salvar a conta. */
 export type AccountPayload = MailAccount & { password?: string };
@@ -85,6 +108,24 @@ export interface AnecttaMailPlugin {
   pickFiles(options: { kind: 'photos' | 'files' }): Promise<{ files: LocalFile[]; skipped: LocalFile[] }>;
   /** Apaga anexos baixados ("received"), escolhidos para envio ("outgoing") ou todos. */
   clearAttachmentCache(options: { scope: 'received' | 'outgoing' | 'all' }): Promise<void>;
+
+  // ---- Avisos de e-mail novo (verificação em segundo plano, com o app fechado)
+  notificationStatus(): Promise<NotificationStatus>;
+  /** Pede a permissão de avisos (Android 13+). */
+  requestNotificationPermission(): Promise<NotificationStatus>;
+  /** Contas (sem senha) e regras dos avisos; liga/desliga a verificação em segundo plano. */
+  configureNotifications(options: { config: NotifyConfig }): Promise<void>;
+  /** O app mostrou a Caixa de Entrada até `maxUid`: essas não viram aviso depois. */
+  markInboxSeen(options: { accountId: string; uidValidity: number; maxUid: number }): Promise<void>;
+  /** Some com os avisos de uma conta. */
+  clearNotifications(options: { accountId: string }): Promise<void>;
+  /** Verifica agora (sem esperar o próximo horário do Android). */
+  checkNow(): Promise<void>;
+  openBatterySettings(): Promise<void>;
+  openNotificationSettings(): Promise<void>;
+  /** Cabeçalho de uma mensagem pelo UID (ao tocar num aviso). */
+  fetchHeader(options: { account: AccountPayload; folder: string; uid: number }): Promise<{ header?: MessageHeader | null }>;
+  addListener(event: 'notificationOpened', listener: (data: NotificationOpened) => void): Promise<PluginListenerHandle>;
 }
 
 export const AnecttaMail = registerPlugin<AnecttaMailPlugin>('AnecttaMail', {

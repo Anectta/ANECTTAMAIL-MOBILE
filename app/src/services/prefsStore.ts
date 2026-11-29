@@ -1,4 +1,5 @@
 import { Preferences } from '@capacitor/preferences';
+import { normalizeNotify, type NotifySettings } from '@/utils/notify';
 import { normalizePrefs, type AppPrefs } from '@/utils/prefs';
 import { normalizeSignature, type MobileSignature } from '@/utils/signature';
 
@@ -7,6 +8,7 @@ const KEYS = {
   PREFS: 'anectta_mobile_prefs_v1',
   TRUSTED_IMAGES: 'anectta_mobile_trusted_image_senders_v1',
   UNSUBSCRIBED: 'anectta_mobile_unsubscribed_v1',
+  NOTIFY: 'anectta_mobile_notify_v1',
 };
 
 /** Assinatura do celular de cada conta. */
@@ -63,5 +65,14 @@ export const prefsStore = {
 
   async saveUnsubscribed(map: Record<string, number>): Promise<void> {
     await writeJson(KEYS.UNSUBSCRIBED, map);
+  },
+
+  /** Avisos de e-mail novo: contas ligadas, importantes e horário de silêncio. */
+  async loadNotify(): Promise<NotifySettings> {
+    return normalizeNotify(await readJson(KEYS.NOTIFY));
+  },
+
+  async saveNotify(settings: NotifySettings): Promise<void> {
+    await writeJson(KEYS.NOTIFY, settings);
   },
 };

@@ -57,6 +57,16 @@ public final class MailModels {
         public int size;
     }
 
+    /** E-mails que chegaram desde a última verificação (para os avisos com o app fechado). */
+    public static final class NewMail {
+        public long uidValidity;
+        /** Maior UID já visto: a próxima verificação começa depois dele. */
+        public long lastUid;
+        /** Primeira verificação (ou pasta recriada no servidor): só marca o ponto de partida. */
+        public boolean baseline;
+        public List<MessageHeader> messages = new ArrayList<>();
+    }
+
     public static final class HeaderPage {
         public String folderPath;
         public long uidValidity;

@@ -1,5 +1,6 @@
 import { WebPlugin } from '@capacitor/core';
-import type { AccountPayload, AnecttaMailPlugin } from './anecttaMail';
+import type { NotifyConfig } from '@/utils/notify';
+import type { AccountPayload, AnecttaMailPlugin, NotificationStatus } from './anecttaMail';
 import type {
   HeaderPage,
   LocalFile,
@@ -385,5 +386,60 @@ export class AnecttaMailWeb extends WebPlugin implements AnecttaMailPlugin {
 
   async clearAttachmentCache(): Promise<void> {
     // Na demonstração nada é gravado no aparelho.
+  }
+
+  // ---- Avisos: no navegador não há segundo plano; a demonstração só simula o estado.
+  private notifyPermission: 'granted' | 'denied' | 'prompt' = 'prompt';
+  private notifyConfig: NotifyConfig | null = null;
+  private lastCheck = 0;
+
+  private status(): NotificationStatus {
+    return {
+      permission: this.notifyPermission,
+      enabledInSystem: true,
+      batteryUnrestricted: false,
+      lastCheckMs: this.lastCheck,
+      errors: {},
+    };
+  }
+
+  async notificationStatus(): Promise<NotificationStatus> {
+    return this.status();
+  }
+
+  async requestNotificationPermission(): Promise<NotificationStatus> {
+    this.notifyPermission = 'granted';
+    return this.status();
+  }
+
+  async configureNotifications(o: { config: NotifyConfig }): Promise<void> {
+    this.notifyConfig = o.config;
+    if (o.config.accounts.some((a) => a.enabled)) this.lastCheck = Date.now();
+  }
+
+  async markInboxSeen(): Promise<void> {
+    // nada a guardar na demonstração
+  }
+
+  async clearNotifications(): Promise<void> {
+    // nada a limpar na demonstração
+  }
+
+  async checkNow(): Promise<void> {
+    this.lastCheck = Date.now();
+  }
+
+  async openBatterySettings(): Promise<void> {
+    throw new Error('No celular, este botão abre os ajustes de bateria do Android (demonstração).');
+  }
+
+  async openNotificationSettings(): Promise<void> {
+    throw new Error('No celular, este botão abre os ajustes de notificação do Android (demonstração).');
+  }
+
+  async fetchHeader(o: { account: AccountPayload; folder: string; uid: number }): Promise<{ header?: MessageHeader | null }> {
+    await this.delay();
+    const msg = (this.box(o.account)[o.folder] || []).find((m) => m.header.uid === o.uid);
+    return { header: msg ? { ...msg.header } : null };
   }
 }

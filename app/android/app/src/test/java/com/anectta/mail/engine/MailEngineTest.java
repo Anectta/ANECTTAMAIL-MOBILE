@@ -481,6 +481,44 @@ public class MailEngineTest {
     }
 
     @Test
+    public void emailsNovosDesdeAUltimaVerificacao() throws Exception {
+        deliverText("Antiga 1", "a");
+        deliverText("Antiga 2", "b");
+
+        // Primeira verificação: só marca o ponto de partida (e-mails antigos não viram aviso)
+        MailModels.NewMail first = engine.fetchNewSince(account(), "INBOX", 0, 0, 20);
+        assertTrue(first.baseline);
+        assertTrue(first.messages.isEmpty());
+        assertTrue(first.lastUid > 0);
+
+        deliverText("Nova 1", "c");
+        deliverText("Nova 2", "d");
+        MailModels.NewMail second = engine.fetchNewSince(account(), "INBOX", first.uidValidity, first.lastUid, 20);
+        assertFalse(second.baseline);
+        assertEquals(2, second.messages.size());
+        assertEquals("Nova 2", second.messages.get(0).subject);
+        assertEquals("Nova 1", second.messages.get(1).subject);
+
+        // Nada novo: nada volta (mesmo com o "UID n:*" do IMAP devolvendo a última)
+        MailModels.NewMail third = engine.fetchNewSince(account(), "INBOX", second.uidValidity, second.lastUid, 20);
+        assertTrue(third.messages.isEmpty());
+        assertEquals(second.lastUid, third.lastUid);
+
+        // Limite: só as mais recentes
+        for (int i = 1; i <= 4; i++) deliverText("Lote " + i, "x");
+        MailModels.NewMail limited = engine.fetchNewSince(account(), "INBOX", third.uidValidity, third.lastUid, 2);
+        assertEquals(2, limited.messages.size());
+        assertEquals("Lote 4", limited.messages.get(0).subject);
+
+        // Pasta recriada no servidor (outro UIDVALIDITY): recomeça do ponto de partida
+        assertTrue(engine.fetchNewSince(account(), "INBOX", first.uidValidity + 999, third.lastUid, 20).baseline);
+
+        MessageHeader byUid = engine.fetchHeaderByUid(account(), "INBOX", second.messages.get(1).uid);
+        assertEquals("Nova 1", byUid.subject);
+        assertEquals(null, engine.fetchHeaderByUid(account(), "INBOX", 999999));
+    }
+
+    @Test
     public void semDestinatarioNaoEnvia() {
         try {
             engine.send(account(), new OutgoingMessage());

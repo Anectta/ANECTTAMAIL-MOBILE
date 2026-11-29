@@ -4,6 +4,8 @@ import { CapacitorHttp } from '@capacitor/core';
 import {
   Archive,
   ArrowLeft,
+  Bell,
+  BellRing,
   ChevronRight,
   Forward,
   ImageOff,
@@ -51,6 +53,9 @@ interface Props {
   darkEmails: boolean;
   /** Conectado por Wi-Fi (anexos grandes fora do Wi-Fi pedem confirmação). */
   onWifi: boolean;
+  /** Remetente na lista de importantes dos avisos. */
+  senderImportant: boolean;
+  onToggleImportant: () => void;
   notify: (msg: string) => void;
   onBack: () => void;
   onLoaded: (uid: number, patch: Partial<MessageHeader>) => void;
@@ -337,6 +342,15 @@ export const ReaderScreen: React.FC<Props> = (p) => {
         </button>
         <button type="button" onClick={() => p.onToggleFlag(header)} className={iconBtn} aria-label="Estrela">
           <Star className={`w-5 h-5 ${header.flagged ? 'text-amber-400 fill-amber-400' : ''}`} />
+        </button>
+        <button
+          type="button"
+          onClick={p.onToggleImportant}
+          className={iconBtn}
+          aria-label={p.senderImportant ? 'Remetente importante (tocar para tirar)' : 'Marcar remetente como importante'}
+          aria-pressed={p.senderImportant}
+        >
+          {p.senderImportant ? <BellRing className="w-5 h-5 text-sky-400" /> : <Bell className="w-5 h-5" />}
         </button>
       </header>
 

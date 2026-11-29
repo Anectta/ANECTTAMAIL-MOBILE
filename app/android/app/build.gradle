@@ -7,8 +7,8 @@ android {
         applicationId "com.anectta.mail"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 4
-        versionName "0.4.0"
+        versionCode 5
+        versionName "0.5.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -54,6 +54,8 @@ dependencies {
     implementation 'org.eclipse.angus:jakarta.mail:2.0.5'
     implementation 'org.eclipse.angus:angus-activation:2.0.3'
     implementation 'jakarta.activation:jakarta.activation-api:2.1.4'
+    // Verificação de e-mails novos em segundo plano, com o app fechado (Android Jetpack, Apache-2.0)
+    implementation 'androidx.work:work-runtime:2.9.1'
     testImplementation "junit:junit:$junitVersion"
     // Servidor IMAP/SMTP de teste, só para os testes do motor (Apache-2.0)
     testImplementation 'com.icegreen:greenmail:2.1.15'

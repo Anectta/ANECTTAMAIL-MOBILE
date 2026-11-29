@@ -6,12 +6,20 @@ import { runBackHandler } from '@/hooks/useBackHandler';
 import { UNDO_MS, useMailbox } from '@/hooks/useMailbox';
 import { useOnWifi } from '@/hooks/useOnWifi';
 import { useTheme } from '@/hooks/useTheme';
-import { AnecttaMail } from '@/native/anecttaMail';
+import { AnecttaMail, errorMessage, type NotificationOpened, type NotificationStatus } from '@/native/anecttaMail';
 import { accountStore } from '@/services/accountStore';
 import { flushLeftovers } from '@/services/pendingActions';
 import { prefsStore } from '@/services/prefsStore';
-import type { MailAccount, MessageBody, MessageHeader } from '@/types/mail';
+import type { HeaderPage, MailAccount, MessageBody, MessageHeader } from '@/types/mail';
 import { buildDraft, emptyDraft, type ComposeDraft, type ComposeMode } from '@/utils/compose';
+import {
+  DEFAULT_NOTIFY,
+  buildNotifyConfig,
+  isImportantSender,
+  toggleImportant,
+  type NotifyAccountExtras,
+  type NotifySettings,
+} from '@/utils/notify';
 import { DEFAULT_PREFS, type AppPrefs } from '@/utils/prefs';
 import { DEFAULT_SIGNATURE, type MobileSignature } from '@/utils/signature';
 import { readStoredTheme } from '@/utils/theme';
@@ -43,6 +51,11 @@ export const App: React.FC = () => {
   const [signature, setSignature] = useState<MobileSignature>(DEFAULT_SIGNATURE);
   const [trusted, setTrusted] = useState<string[]>([]);
   const [unsubscribed, setUnsubscribed] = useState<Record<string, number>>({});
+  const [notifySettings, setNotifySettings] = useState<NotifySettings>(DEFAULT_NOTIFY);
+  const [notifyLoaded, setNotifyLoaded] = useState(false);
+  const [notifyStatus, setNotifyStatus] = useState<NotificationStatus | null>(null);
+  /** Toque num aviso que chegou antes de as contas carregarem. */
+  const [pendingOpen, setPendingOpen] = useState<NotificationOpened | null>(null);
   const onWifi = useOnWifi();
   const resolvedTheme = useTheme(prefs.theme);
 
@@ -58,7 +71,17 @@ export const App: React.FC = () => {
   const closeSnack = useCallback(() => setSnack(null), []);
 
   const account = accounts.find((a) => a.id === activeId) || null;
-  const mailbox = useMailbox(screen.name === 'loading' ? null : account, notify, offerUndo);
+
+  // A pessoa está vendo a Caixa de Entrada: esses e-mails não viram aviso, e os avisos somem.
+  const onInboxLoaded = useCallback((acc: MailAccount, page: HeaderPage) => {
+    const maxUid = page.messages.reduce((m, h) => Math.max(m, h.uid), 0);
+    if (maxUid > 0 && page.uidValidity > 0) {
+      void AnecttaMail.markInboxSeen({ accountId: acc.id, uidValidity: page.uidValidity, maxUid }).catch(() => undefined);
+    }
+    void AnecttaMail.clearNotifications({ accountId: acc.id }).catch(() => undefined);
+  }, []);
+
+  const mailbox = useMailbox(screen.name === 'loading' ? null : account, notify, offerUndo, onInboxLoaded);
 
   // Carrega as contas (migrando as da versão anterior, que guardava a senha sem criptografia).
   useEffect(() => {
@@ -82,9 +105,91 @@ export const App: React.FC = () => {
     void prefsStore.loadPrefs().then(setPrefs);
     void prefsStore.loadTrustedSenders().then(setTrusted);
     void prefsStore.loadUnsubscribed().then(setUnsubscribed);
+    void prefsStore.loadNotify().then((n) => {
+      setNotifySettings(n);
+      setNotifyLoaded(true);
+    });
+    void AnecttaMail.notificationStatus().then(setNotifyStatus).catch(() => undefined);
     // Anexos baixados ou escolhidos em outra vez que o app esteve aberto: apagados agora
     void AnecttaMail.clearAttachmentCache({ scope: 'all' }).catch(() => undefined);
+    // Toque num aviso (o app abre direto na mensagem)
+    const handle = AnecttaMail.addListener('notificationOpened', (d) => setPendingOpen(d));
+    return () => {
+      void handle.then((h) => h.remove());
+    };
   }, []);
+
+  // Contas (sem senha), assinaturas e regras vão para o serviço de avisos em segundo plano.
+  // Só depois de as preferências carregarem (senão desligaria os avisos a cada abertura).
+  const ready = screen.name !== 'loading';
+  useEffect(() => {
+    if (!ready || !notifyLoaded) return;
+    let alive = true;
+    void (async () => {
+      const extras: NotifyAccountExtras = {};
+      for (const a of accounts) {
+        const [sig, folders] = await Promise.all([prefsStore.loadSignature(a.id), accountStore.loadFolders(a.id)]);
+        extras[a.id] = {
+          hasArchive: folders.length === 0 || folders.some((f) => f.role === 'archive'),
+          signature: sig.enabled ? sig.text.trim() : '',
+        };
+      }
+      if (!alive) return;
+      await AnecttaMail.configureNotifications({ config: buildNotifyConfig(accounts, notifySettings, extras) }).catch(() => undefined);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [accounts, notifySettings, notifyLoaded, ready, signature]);
+
+  const changeNotify = useCallback((next: NotifySettings) => {
+    setNotifySettings(next);
+    void prefsStore.saveNotify(next);
+  }, []);
+
+  /** Liga os avisos (pede a permissão do Android 13+ antes). */
+  const enableNotifications = useCallback(
+    async (accountIds: string[]) => {
+      let status: NotificationStatus;
+      try {
+        status = await AnecttaMail.requestNotificationPermission();
+      } catch (err) {
+        notify(errorMessage(err, 'Não foi possível ligar os avisos.'));
+        return;
+      }
+      setNotifyStatus(status);
+      if (status.permission !== 'granted') {
+        notify('Sem permissão para avisos. Você pode liberar nos ajustes do Android.');
+        changeNotify({ ...notifySettings, prompted: true });
+        return;
+      }
+      const enabled = Array.from(new Set([...notifySettings.enabledAccounts, ...accountIds]));
+      changeNotify({ ...notifySettings, enabledAccounts: enabled, prompted: true });
+      notify('Avisos ligados. O celular vai conferir os e-mails novos sozinho.');
+    },
+    [changeNotify, notify, notifySettings]
+  );
+
+  const setAccountNotify = useCallback(
+    (accountId: string, on: boolean) => {
+      if (on) void enableNotifications([accountId]);
+      else changeNotify({ ...notifySettings, enabledAccounts: notifySettings.enabledAccounts.filter((id) => id !== accountId) });
+    },
+    [changeNotify, enableNotifications, notifySettings]
+  );
+
+  const refreshNotifyStatus = useCallback(() => {
+    void AnecttaMail.notificationStatus().then(setNotifyStatus).catch(() => undefined);
+  }, []);
+
+  // Volta ao app (ex.: depois de mexer nos ajustes do Android): atualiza a situação dos avisos
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    const handle = CapApp.addListener('resume', refreshNotifyStatus);
+    return () => {
+      void handle.then((h) => h.remove());
+    };
+  }, [refreshNotifyStatus]);
 
   // Assinatura do celular da conta ativa
   useEffect(() => {
@@ -117,6 +222,29 @@ export const App: React.FC = () => {
     setReading(null);
     void accountStore.saveActiveId(id);
   }, []);
+
+  // Toque num aviso: abre a conta e a mensagem (assim que as contas estiverem carregadas)
+  useEffect(() => {
+    if (!pendingOpen || !ready || accounts.length === 0) return;
+    const d = pendingOpen;
+    setPendingOpen(null);
+    const acc = accounts.find((a) => a.id === d.accountId);
+    if (!acc) return;
+    setDraft(null);
+    setScreen({ name: 'mailbox' });
+    if (acc.id !== activeId) selectAccount(acc.id);
+    else if (mailbox.folderPath !== 'INBOX') void mailbox.selectFolder('INBOX');
+    if (!d.uid) {
+      setReading(null);
+      return;
+    }
+    void AnecttaMail.fetchHeader({ account: acc, folder: d.folder || 'INBOX', uid: d.uid })
+      .then(({ header }) => {
+        if (header) setReading(header);
+        else notify('Esta mensagem não está mais na Caixa de Entrada.');
+      })
+      .catch((err) => notify(errorMessage(err, 'Não foi possível abrir a mensagem.')));
+  }, [pendingOpen, ready, accounts, activeId, mailbox, notify, selectAccount]);
 
   const handleSaved = useCallback(
     async (saved: MailAccount) => {
@@ -261,6 +389,24 @@ export const App: React.FC = () => {
         onChangeSignature={changeSignature}
         onApplySignatureToAll={(sig) => void applySignatureToAll(sig)}
         onClearTrusted={clearTrusted}
+        notify={notifySettings}
+        notifyStatus={notifyStatus}
+        onChangeNotify={changeNotify}
+        onToggleAccountNotify={(on) => setAccountNotify(account.id, on)}
+        onOpenBatterySettings={() =>
+          void AnecttaMail.openBatterySettings().catch((err) => notify(errorMessage(err, 'Não foi possível abrir os ajustes.')))
+        }
+        onOpenNotificationSettings={() =>
+          void AnecttaMail.openNotificationSettings().catch((err) => notify(errorMessage(err, 'Não foi possível abrir os ajustes.')))
+        }
+        onCheckNow={() => {
+          void AnecttaMail.checkNow()
+            .then(() => {
+              notify('Verificando os e-mails novos...');
+              setTimeout(refreshNotifyStatus, 8000);
+            })
+            .catch(() => undefined);
+        }}
         onBack={() => setScreen({ name: 'mailbox' })}
         onEdit={() => setScreen({ name: 'setup', editing: account })}
         onRemove={() => void removeAccount()}
@@ -303,6 +449,9 @@ export const App: React.FC = () => {
           onArchive={mailbox.archiveMany}
           onDelete={mailbox.removeMany}
           onMove={mailbox.moveMany}
+          showNotifyPrompt={notifyLoaded && !notifySettings.prompted && notifySettings.enabledAccounts.length === 0}
+          onEnableNotify={() => void enableNotifications(accounts.map((a) => a.id))}
+          onDismissNotifyPrompt={() => changeNotify({ ...notifySettings, prompted: true })}
         />
         {currentReading && (
           <div className="fixed inset-0 z-40">
@@ -320,6 +469,16 @@ export const App: React.FC = () => {
               onUnsubscribed={() => markUnsubscribed(currentReading.from.email)}
               darkEmails={resolvedTheme === 'dark' && prefs.smartDarkEmails}
               onWifi={onWifi}
+              senderImportant={isImportantSender(currentReading.from.email, notifySettings.important)}
+              onToggleImportant={() => {
+                const on = !isImportantSender(currentReading.from.email, notifySettings.important);
+                changeNotify({ ...notifySettings, important: toggleImportant(notifySettings.important, currentReading.from.email, on) });
+                notify(
+                  on
+                    ? `${currentReading.from.email} agora é um remetente importante: os avisos dele aparecem em destaque.`
+                    : `${currentReading.from.email} não é mais um remetente importante.`
+                );
+              }}
               notify={notify}
               onBack={() => setReading(null)}
               onLoaded={mailbox.patchHeader}

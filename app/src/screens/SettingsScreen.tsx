@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Hand, ImageOff, KeyRound, Palette, PenLine, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowLeft, Bell, Hand, ImageOff, KeyRound, Palette, PenLine, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { Avatar } from '@/components/ui';
+import type { NotificationStatus } from '@/native/anecttaMail';
 import type { MailAccount } from '@/types/mail';
+import { describeLastCheck, parseImportantList, type NotifySettings } from '@/utils/notify';
 import type { AppPrefs } from '@/utils/prefs';
 import { DEFAULT_SIGNATURE_TEXT, type MobileSignature } from '@/utils/signature';
 import { SWIPE_OPTIONS, type SwipeAction } from '@/utils/swipe';
@@ -19,10 +21,132 @@ interface Props {
   onChangeSignature: (sig: MobileSignature) => void;
   onApplySignatureToAll: (sig: MobileSignature) => void;
   onClearTrusted: () => void;
+  notify: NotifySettings;
+  notifyStatus: NotificationStatus | null;
+  onChangeNotify: (next: NotifySettings) => void;
+  /** Liga/desliga os avisos desta conta (pede a permissão do Android se preciso). */
+  onToggleAccountNotify: (on: boolean) => void;
+  onOpenBatterySettings: () => void;
+  onOpenNotificationSettings: () => void;
+  onCheckNow: () => void;
   onBack: () => void;
   onEdit: () => void;
   onRemove: () => void;
 }
+
+const NotificationsSection: React.FC<Props> = (p) => {
+  const enabled = p.notify.enabledAccounts.includes(p.account.id);
+  const st = p.notifyStatus;
+  const blocked = Boolean(st && (st.permission !== 'granted' || !st.enabledInSystem));
+  const error = st?.errors?.[p.account.id];
+  const [importantText, setImportantText] = useState(p.notify.important.join('\n'));
+  useEffect(() => {
+    setImportantText(p.notify.important.join('\n'));
+  }, [p.notify.important]);
+  const saveImportant = () => {
+    const list = parseImportantList(importantText);
+    if (list.join('\n') !== p.notify.important.join('\n')) p.onChangeNotify({ ...p.notify, important: list });
+    setImportantText(list.join('\n'));
+  };
+  const timeInput = 'px-2.5 py-2 rounded-xl bg-bg-input border border-border-subtle text-sm text-text-primary disabled:opacity-50';
+
+  return (
+    <section className={`${card} space-y-3`}>
+      <div className="flex items-center gap-3">
+        <p className={`${sectionTitle} flex-1`}>
+          <Bell className="w-4 h-4" /> Avisos de e-mail novo
+        </p>
+        <Toggle label="Avisar e-mails novos desta conta" checked={enabled} onChange={p.onToggleAccountNotify} />
+      </div>
+      <p className="text-[11px] text-text-muted">
+        Com o app fechado, o celular confere sozinho, direto com o seu provedor (nenhum servidor no meio). O Android decide o
+        momento: em geral entre 15 minutos e 1 hora, e à noite pode demorar mais. Com o app aberto, a lista atualiza na hora.
+      </p>
+
+      {enabled && blocked && (
+        <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200">
+          <span className="flex-1">Os avisos estão bloqueados nos ajustes do Android.</span>
+          <button type="button" onClick={p.onOpenNotificationSettings} className="font-semibold shrink-0">
+            Abrir ajustes
+          </button>
+        </div>
+      )}
+      {enabled && st && !st.batteryUnrestricted && (
+        <div className="flex items-center gap-2 px-3 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-200">
+          <span className="flex-1">A economia de bateria pode atrasar os avisos. Deixe o app “sem restrição”.</span>
+          <button type="button" onClick={p.onOpenBatterySettings} className="font-semibold shrink-0">
+            Liberar bateria
+          </button>
+        </div>
+      )}
+      {enabled && (
+        <div className="flex items-center gap-2 text-xs text-text-secondary">
+          <span className="flex-1">Última verificação: {describeLastCheck(st?.lastCheckMs || 0)}</span>
+          <button type="button" onClick={p.onCheckNow} className="inline-flex items-center gap-1 font-semibold text-brand-300 shrink-0">
+            <RefreshCw className="w-3.5 h-3.5" /> Verificar agora
+          </button>
+        </div>
+      )}
+      {enabled && error && (
+        <p className="px-3 py-2 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-200">Última tentativa: {error}</p>
+      )}
+
+      <div className="pt-3 border-t border-border-subtle space-y-3">
+        <div className="flex items-center gap-3 text-sm">
+          <span className="flex-1">Só de remetentes importantes</span>
+          <Toggle
+            label="Avisar só de remetentes importantes"
+            checked={p.notify.onlyImportant}
+            onChange={(onlyImportant) => p.onChangeNotify({ ...p.notify, onlyImportant })}
+          />
+        </div>
+        <textarea
+          value={importantText}
+          onChange={(e) => setImportantText(e.target.value)}
+          onBlur={saveImportant}
+          rows={3}
+          placeholder={'chefe@empresa.com.br\n@cliente.com.br'}
+          aria-label="Remetentes importantes"
+          className="w-full px-3 py-2.5 rounded-xl bg-bg-input border border-border-subtle text-sm text-text-primary placeholder:text-text-muted focus:outline-none"
+        />
+        <p className="text-[11px] text-text-muted">
+          Um por linha. Use “@empresa.com.br” para todos de um domínio. Os importantes aparecem no topo da tela; no e-mail aberto,
+          o sino marca o remetente como importante. Vale para todas as contas.
+        </p>
+
+        <div className="flex items-center gap-3 text-sm">
+          <span className="flex-1">Horário de silêncio</span>
+          <Toggle
+            label="Horário de silêncio"
+            checked={p.notify.quietEnabled}
+            onChange={(quietEnabled) => p.onChangeNotify({ ...p.notify, quietEnabled })}
+          />
+        </div>
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-text-secondary">Das</span>
+          <input
+            type="time"
+            value={p.notify.quietStart}
+            disabled={!p.notify.quietEnabled}
+            onChange={(e) => e.target.value && p.onChangeNotify({ ...p.notify, quietStart: e.target.value })}
+            className={timeInput}
+            aria-label="Início do silêncio"
+          />
+          <span className="text-text-secondary">às</span>
+          <input
+            type="time"
+            value={p.notify.quietEnd}
+            disabled={!p.notify.quietEnabled}
+            onChange={(e) => e.target.value && p.onChangeNotify({ ...p.notify, quietEnd: e.target.value })}
+            className={timeInput}
+            aria-label="Fim do silêncio"
+          />
+        </div>
+        <p className="text-[11px] text-text-muted">Nesse horário os avisos chegam sem som nem vibração.</p>
+      </div>
+    </section>
+  );
+};
 
 const securityLabel = (s: MailAccount['imapSecurity']) =>
   s === 'ssl' ? 'SSL/TLS' : s === 'starttls' ? 'STARTTLS' : 'sem criptografia';
@@ -112,6 +236,8 @@ export const SettingsScreen: React.FC<Props> = (p) => {
             <p className="text-xs text-text-muted truncate">{account.email}</p>
           </div>
         </div>
+
+        <NotificationsSection {...p} />
 
         <section className={`${card} space-y-3`}>
           <p className={sectionTitle}>

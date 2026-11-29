@@ -1,9 +1,11 @@
 package com.anectta.mail.plugin;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -12,11 +14,14 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.webkit.MimeTypeMap;
 
 import androidx.activity.result.ActivityResult;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 
 import com.anectta.mail.engine.MailAccount;
@@ -24,13 +29,19 @@ import com.anectta.mail.engine.MailEngine;
 import com.anectta.mail.engine.MailErrors;
 import com.anectta.mail.engine.MailException;
 import com.anectta.mail.engine.MailModels;
+import com.anectta.mail.notify.Notifier;
+import com.anectta.mail.notify.NotifyStore;
+import com.anectta.mail.notify.SyncWorker;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -53,7 +64,9 @@ import java.util.concurrent.Executors;
  * A senha de cada conta fica no {@link SecureVault}. O app só a envia uma vez (ao salvar a
  * conta ou ao testar a conexão); nas demais chamadas, o motor a lê direto do cofre.
  */
-@CapacitorPlugin(name = "AnecttaMail")
+@CapacitorPlugin(
+        name = "AnecttaMail",
+        permissions = {@Permission(strings = {Manifest.permission.POST_NOTIFICATIONS}, alias = "notifications")})
 public class AnecttaMailPlugin extends Plugin {
 
     private final MailEngine engine = new MailEngine();
@@ -64,6 +77,30 @@ public class AnecttaMailPlugin extends Plugin {
     @Override
     public void load() {
         vault = new SecureVault(getContext());
+        Notifier.ensureChannels(getContext());
+        // App aberto pelo toque num aviso (app estava fechado)
+        Activity activity = getActivity();
+        Intent launch = activity == null ? null : activity.getIntent();
+        if (launch != null && Notifier.ACTION_OPEN.equals(launch.getAction())) {
+            emitNotificationOpened(launch);
+            activity.setIntent(new Intent(activity, activity.getClass()));
+        }
+    }
+
+    /** App já aberto e a pessoa tocou num aviso. */
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        super.handleOnNewIntent(intent);
+        if (intent != null && Notifier.ACTION_OPEN.equals(intent.getAction())) emitNotificationOpened(intent);
+    }
+
+    private void emitNotificationOpened(Intent intent) {
+        JSObject d = new JSObject();
+        d.put("accountId", intent.getStringExtra("accountId"));
+        d.put("folder", intent.getStringExtra("folder") == null ? "INBOX" : intent.getStringExtra("folder"));
+        d.put("uid", intent.getLongExtra("uid", 0));
+        // "true": guarda o evento até a tela do app estar pronta para recebê-lo
+        notifyListeners("notificationOpened", d, true);
     }
 
     @Override
@@ -73,7 +110,7 @@ public class AnecttaMailPlugin extends Plugin {
     }
 
     private static String pwdKey(String accountId) {
-        return "pwd:" + accountId;
+        return SecureVault.passwordKey(accountId);
     }
 
     private interface Task {
@@ -634,6 +671,143 @@ public class AnecttaMailPlugin extends Plugin {
             if (!"outgoing".equals(scope)) deleteTree(receivedDir());
             if (!"received".equals(scope)) deleteTree(outgoingDir());
             return null;
+        });
+    }
+
+    // ------------------------------------------------------------------ avisos de e-mail novo
+
+    private boolean notificationsAllowed() {
+        return Build.VERSION.SDK_INT < 33 || getPermissionState("notifications") == PermissionState.GRANTED;
+    }
+
+    private JSObject notificationStatusJson() {
+        Context ctx = getContext();
+        JSObject r = new JSObject();
+        String permission;
+        if (notificationsAllowed()) permission = "granted";
+        else if (getPermissionState("notifications") == PermissionState.DENIED) permission = "denied";
+        else permission = "prompt";
+        r.put("permission", permission);
+        r.put("enabledInSystem", NotificationManagerCompat.from(ctx).areNotificationsEnabled());
+        PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+        r.put("batteryUnrestricted", pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName()));
+        NotifyStore store = new NotifyStore(ctx);
+        r.put("lastCheckMs", store.lastRun());
+        JSObject errors = new JSObject();
+        for (NotifyStore.AccountCfg a : store.loadConfig().accounts) {
+            String e = store.lastError(a.id);
+            if (e != null) errors.put(a.id, e);
+        }
+        r.put("errors", errors);
+        return r;
+    }
+
+    @PluginMethod
+    public void notificationStatus(PluginCall call) {
+        call.resolve(notificationStatusJson());
+    }
+
+    /** Pede a permissão de notificação (Android 13+); nos anteriores ela já vem concedida. */
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        if (notificationsAllowed()) {
+            call.resolve(notificationStatusJson());
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "notificationPermissionResult");
+    }
+
+    @PermissionCallback
+    private void notificationPermissionResult(PluginCall call) {
+        call.resolve(notificationStatusJson());
+    }
+
+    /**
+     * Recebe do app as contas (sem senha) e as regras dos avisos, e liga/desliga a verificação
+     * em segundo plano.
+     */
+    @PluginMethod
+    public void configureNotifications(PluginCall call) {
+        JSObject config = call.getObject("config");
+        if (config == null) {
+            call.reject("Configuração não informada.");
+            return;
+        }
+        Context ctx = getContext();
+        NotifyStore store = new NotifyStore(ctx);
+        store.saveConfigJson(config.toString());
+        SyncWorker.schedule(ctx);
+        if (store.loadConfig().anyEnabled()) SyncWorker.runNow(ctx);
+        call.resolve();
+    }
+
+    /** O app mostrou a Caixa de Entrada até `maxUid`: essas mensagens não viram aviso depois. */
+    @PluginMethod
+    public void markInboxSeen(PluginCall call) {
+        String accountId = call.getString("accountId", "");
+        long uidValidity = longOf(call.getData().opt("uidValidity"));
+        long maxUid = longOf(call.getData().opt("maxUid"));
+        if (!accountId.isEmpty() && uidValidity > 0 && maxUid > 0) {
+            new NotifyStore(getContext()).markSeen(accountId, uidValidity, maxUid);
+        }
+        call.resolve();
+    }
+
+    /** Some com os avisos de uma conta (a pessoa está olhando a Caixa de Entrada dela). */
+    @PluginMethod
+    public void clearNotifications(PluginCall call) {
+        String accountId = call.getString("accountId", "");
+        if (!accountId.isEmpty()) Notifier.cancelAccount(getContext(), accountId);
+        call.resolve();
+    }
+
+    /** Verificação agora (botão "Verificar agora" nas Configurações). */
+    @PluginMethod
+    public void checkNow(PluginCall call) {
+        SyncWorker.runNow(getContext());
+        call.resolve();
+    }
+
+    private void openSettings(PluginCall call, Intent intent) {
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getActivity().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            try {
+                Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getContext().getPackageName()));
+                details.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getActivity().startActivity(details);
+                call.resolve();
+            } catch (Exception again) {
+                call.reject("Não foi possível abrir os ajustes do Android.", "UNEXPECTED");
+            }
+        }
+    }
+
+    /** Ajustes de bateria do Android (para liberar o app e os avisos chegarem no horário). */
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        openSettings(call, new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+    }
+
+    /** Ajustes de notificação do app no Android (sons, canais, tela bloqueada). */
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        intent.putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+        openSettings(call, intent);
+    }
+
+    /** Cabeçalho de uma mensagem pelo UID (ao tocar num aviso); `null` se ela não existe mais. */
+    @PluginMethod
+    public void fetchHeader(PluginCall call) {
+        runAsync(call, () -> {
+            MailModels.MessageHeader h = engine.fetchHeaderByUid(
+                    accountFrom(call), call.getString("folder", "INBOX"), longOf(call.getData().opt("uid")));
+            JSObject r = new JSObject();
+            r.put("header", h == null ? null : headerJson(h));
+            return r;
         });
     }
 
