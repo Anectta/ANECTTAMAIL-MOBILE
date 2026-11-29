@@ -37,7 +37,9 @@ describe('gestos de deslizar', () => {
       imagesOnWifi: false,
       theme: 'dark',
       smartDarkEmails: false,
+      conversations: true,
     });
     expect(normalizePrefs({ theme: 'system' }).theme).toBe('system');
+    expect(normalizePrefs({ conversations: false }).conversations).toBe(false);
   });
 });

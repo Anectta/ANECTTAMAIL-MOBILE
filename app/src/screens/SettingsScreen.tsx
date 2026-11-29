@@ -317,7 +317,19 @@ export const SettingsScreen: React.FC<Props> = (p) => {
 
         <section className={`${card} space-y-3`}>
           <p className={sectionTitle}>
-            <Hand className="w-4 h-4" /> Gestos na lista
+            <Hand className="w-4 h-4" /> Lista de e-mails
+          </p>
+          <div className="flex items-center gap-3 text-sm">
+            <span className="flex-1">Agrupar em conversas</span>
+            <Toggle
+              label="Agrupar em conversas"
+              checked={p.prefs.conversations}
+              onChange={(conversations) => p.onChangePrefs({ ...p.prefs, conversations })}
+            />
+          </div>
+          <p className="text-[11px] text-text-muted">
+            As trocas de mensagens viram uma linha só. Ao abrir, as mensagens anteriores aparecem como uma conversa (as suas,
+            de Enviados, também), mostrando só o texto novo de cada uma.
           </p>
           <SwipeSelect
             label="Deslizar para a direita"

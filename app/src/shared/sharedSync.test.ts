@@ -9,6 +9,8 @@ import { describe, expect, it } from 'vitest';
 const COPIES: Array<{ local: string; desktop: string }> = [
   { local: 'smartDarkEmail.ts', desktop: 'src/renderer/utils/smartDarkEmail.ts' },
   { local: 'smartDarkEmail.test.ts', desktop: 'src/renderer/utils/smartDarkEmail.test.ts' },
+  { local: 'astro/textClean.ts', desktop: 'src/shared/astro/textClean.ts' },
+  { local: 'text/htmlText.ts', desktop: 'src/shared/text/htmlText.ts' },
 ];
 
 const desktopRoot = fileURLToPath(new URL('../../../../ANECTTA MAIL/', import.meta.url));

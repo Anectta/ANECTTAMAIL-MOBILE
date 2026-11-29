@@ -55,6 +55,7 @@ import jakarta.mail.search.AndTerm;
 import jakarta.mail.search.BodyTerm;
 import jakarta.mail.search.FlagTerm;
 import jakarta.mail.search.FromStringTerm;
+import jakarta.mail.search.HeaderTerm;
 import jakarta.mail.search.OrTerm;
 import jakarta.mail.search.RecipientStringTerm;
 import jakarta.mail.search.SearchTerm;
@@ -480,6 +481,73 @@ public final class MailEngine {
         } catch (Exception e) {
             throw new MailException(MailErrors.describe(e, "IMAP", a.imapHost, a.imapPort), e);
         }
+    }
+
+    // ------------------------------------------------------------------ conversas
+
+    /** Mais que isto de identificadores na busca deixa o pedido grande demais para alguns servidores. */
+    private static final int MAX_THREAD_IDS = 12;
+
+    /**
+     * Mensagens da mesma conversa, nas pastas indicadas (ex.: Entrada, Enviados, Arquivo): as
+     * que têm um destes Message-ID e as que respondem a eles (In-Reply-To/References). Da mais
+     * antiga para a mais nova; cada uma diz de que pasta veio.
+     */
+    public List<MessageHeader> fetchThread(MailAccount a, List<String> folders, List<String> ids, int limit)
+            throws MailException {
+        final int max = Math.max(1, Math.min(limit, 100));
+        List<String> clean = new ArrayList<>();
+        if (ids != null) {
+            for (String id : ids) {
+                String v = id == null ? "" : id.trim();
+                if (v.isEmpty() || clean.contains(v)) continue;
+                clean.add(v);
+            }
+        }
+        if (clean.size() > MAX_THREAD_IDS) clean = clean.subList(clean.size() - MAX_THREAD_IDS, clean.size());
+        List<MessageHeader> out = new ArrayList<>();
+        if (clean.isEmpty() || folders == null || folders.isEmpty()) return out;
+
+        List<SearchTerm> terms = new ArrayList<>();
+        for (String id : clean) {
+            terms.add(new HeaderTerm("Message-ID", id));
+            terms.add(new HeaderTerm("In-Reply-To", id));
+            terms.add(new HeaderTerm("References", id));
+        }
+        final SearchTerm term = new OrTerm(terms.toArray(new SearchTerm[0]));
+        Set<String> seenFolders = new HashSet<>();
+        try {
+            for (String path : folders) {
+                if (path == null || path.isEmpty() || !seenFolders.add(path)) continue;
+                List<MessageHeader> found = withStore(a, store -> {
+                    List<MessageHeader> list = new ArrayList<>();
+                    IMAPFolder folder = (IMAPFolder) store.getFolder(path);
+                    if (!folder.exists()) return list;
+                    folder.open(Folder.READ_ONLY);
+                    try {
+                        Message[] msgs = folder.search(term);
+                        if (msgs.length == 0) return list;
+                        folder.fetch(msgs, headerFetchProfile());
+                        for (Message m : msgs) {
+                            if (m == null || m.isExpunged()) continue;
+                            MessageHeader h = toHeader(folder, (MimeMessage) m);
+                            h.folder = path;
+                            list.add(h);
+                        }
+                        return list;
+                    } finally {
+                        closeQuietly(folder, false);
+                    }
+                });
+                out.addAll(found);
+            }
+        } catch (MailException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new MailException(MailErrors.describe(e, "IMAP", a.imapHost, a.imapPort), e);
+        }
+        out.sort((x, y) -> Long.compare(x.dateMillis, y.dateMillis));
+        return out.size() > max ? new ArrayList<>(out.subList(out.size() - max, out.size())) : out;
     }
 
     // ------------------------------------------------------------------ avisos de e-mail novo

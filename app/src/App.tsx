@@ -48,6 +48,8 @@ export const App: React.FC = () => {
   const [view, setView] = useState<MailView | null>(null);
   const [screen, setScreen] = useState<Screen>({ name: 'loading' });
   const [reading, setReading] = useState<MessageHeader | null>(null);
+  /** As mensagens da conversa da mensagem aberta que estão na lista (identificadas por conta+pasta+UID). */
+  const [readingConv, setReadingConv] = useState<string[]>([]);
   const [draft, setDraft] = useState<ComposeDraft | null>(null);
   const [snack, setSnack] = useState<SnackState | null>(null);
   // O tema vem do aparelho já na abertura (as demais preferências chegam logo depois)
@@ -291,7 +293,10 @@ export const App: React.FC = () => {
     const folder = d.folder || 'INBOX';
     void AnecttaMail.fetchHeader({ account: acc, folder, uid: d.uid })
       .then(({ header }) => {
-        if (header) setReading({ ...header, accountId: acc.id, folder });
+        if (header) {
+          setReading({ ...header, accountId: acc.id, folder });
+          setReadingConv([]);
+        }
         else notify('Esta mensagem não está mais na Caixa de Entrada.');
       })
       .catch((err) => notify(errorMessage(err, 'Não foi possível abrir a mensagem.')));
@@ -383,6 +388,29 @@ export const App: React.FC = () => {
     : null;
   const readingAccount = (currentReading && accounts.find((a) => a.id === currentReading.accountId)) || account;
   const readingFolder = currentReading?.folder || mailbox.folderPath;
+  const myEmails = accounts.map((a) => a.email);
+
+  /** Abre uma mensagem; abrir a conversa deixa as demais dela como lidas (como nos apps de e-mail). */
+  const openMessage = useCallback(
+    (h: MessageHeader, conversation: MessageHeader[] = []) => {
+      setReading(h);
+      setReadingConv(conversation.map(msgKey));
+      const others = conversation.filter((m) => !m.seen && msgKey(m) !== msgKey(h));
+      if (others.length > 0) void mailbox.setSeenMany(others, true);
+    },
+    [mailbox]
+  );
+
+  // Onde procurar a conversa: a pasta aberta, a Entrada, Enviados e Arquivo da conta
+  const threadFolders = (() => {
+    if (!readingAccount) return [];
+    const folders = mailbox.foldersFor(readingAccount.id);
+    const byRole = (role: string) => folders.find((f) => f.role === role)?.path;
+    return Array.from(
+      new Set([readingFolder, byRole('inbox') || 'INBOX', byRole('sent'), byRole('archive')].filter((x): x is string => Boolean(x)))
+    );
+  })();
+  const readingConvMessages = mailbox.headers.filter((h) => readingConv.includes(msgKey(h)));
 
   const openCompose = useCallback(
     (mode: Exclude<ComposeMode, 'new'>, body: MessageBody | null, lead?: string) => {
@@ -513,7 +541,8 @@ export const App: React.FC = () => {
           onSelectUnified={selectUnified}
           onAddAccount={() => setScreen({ name: 'setup' })}
           onOpenSettings={() => setScreen({ name: 'settings' })}
-          onOpen={setReading}
+          onOpen={openMessage}
+          myEmails={myEmails}
           onCompose={() => setDraft({ ...emptyDraft(signatureFor(account.id)), accountId: account.id })}
           onSetSeen={(list, seen) => void mailbox.setSeenMany(list, seen)}
           onSetFlagged={(list, flagged) => void mailbox.setFlaggedMany(list, flagged)}
@@ -553,6 +582,10 @@ export const App: React.FC = () => {
               accountTag={
                 accounts.length > 1 ? { email: readingAccount.email, color: accountColorOf(readingAccount.id) } : undefined
               }
+              conversation={prefs.conversations ? { listMessages: readingConvMessages, folders: threadFolders } : undefined}
+              myEmails={myEmails}
+              onOpenMessage={(m) => openMessage(m)}
+              onThreadMessageRead={(m) => mailbox.patchHeader(msgKey(m), { seen: true })}
               notify={notify}
               onBack={() => setReading(null)}
               onLoaded={(_uid, patch) => mailbox.patchHeader(readingKey, patch)}

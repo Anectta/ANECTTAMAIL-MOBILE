@@ -25,11 +25,14 @@ import {
 import { AttachmentViewer, type ViewerFile } from '@/components/AttachmentViewer';
 import { Avatar, Spinner } from '@/components/ui';
 import { AnecttaMail, errorMessage, isDemoMode } from '@/native/anecttaMail';
+import { cleanEmailText, stripQuotedText } from '@/shared/astro/textClean';
 import { adaptHtmlForDark, isSimpleEmailHtml } from '@/shared/smartDarkEmail';
+import { msgKey } from '@/utils/mailboxModel';
+import { HIDE_QUOTES_CSS, hasHtmlQuote, mergeThread, sameMessage, threadSearchIds } from '@/utils/threads';
 import type { AttachmentInfo, FolderRole, MailAccount, MessageBody, MessageHeader } from '@/types/mail';
 import { buildQuickReply, replyGoesElsewhere, replyTarget, type ComposeMode } from '@/utils/compose';
 import { LARGE_DOWNLOAD_BYTES, fileType, isViewable } from '@/utils/files';
-import { displayName, formatAddressList, formatFullDate, formatSize, makeSnippet } from '@/utils/format';
+import { displayName, formatAddressList, formatFullDate, formatListDate, formatSize, makeSnippet } from '@/utils/format';
 import { htmlToText, sanitizeEmailHtml } from '@/utils/html';
 import { signatureBlock, type MobileSignature } from '@/utils/signature';
 import { DARK_EMAIL_BG } from '@/utils/theme';
@@ -58,6 +61,14 @@ interface Props {
   onToggleImportant: () => void;
   /** Com mais de uma conta: qual recebeu este e-mail (e a cor dela). */
   accountTag?: { email: string; color?: string };
+  /** Conversa: as mensagens dela que já estão na lista e as pastas onde procurar as outras. */
+  conversation?: { listMessages: MessageHeader[]; folders: string[] };
+  /** E-mails das suas contas (as suas mensagens aparecem como "Você"). */
+  myEmails: string[];
+  /** Abre outra mensagem da conversa por inteiro. */
+  onOpenMessage: (h: MessageHeader) => void;
+  /** Uma mensagem da conversa foi aberta (fica lida). */
+  onThreadMessageRead: (h: MessageHeader) => void;
   notify: (msg: string) => void;
   onBack: () => void;
   onLoaded: (uid: number, patch: Partial<MessageHeader>) => void;
@@ -118,6 +129,114 @@ export const ReaderScreen: React.FC<Props> = (p) => {
   const [viewer, setViewer] = useState<ViewerFile | null>(null);
   const [opening, setOpening] = useState<string | null>(null);
 
+  // Conversa: as outras mensagens (da lista e do servidor: Entrada, Enviados, Arquivo...)
+  const [thread, setThread] = useState<MessageHeader[] | null>(null);
+  const [threadTexts, setThreadTexts] = useState<Record<string, { loading?: boolean; text?: string; error?: string }>>({});
+  const [showQuoted, setShowQuoted] = useState(false);
+  const searchIds = threadSearchIds(header);
+
+  useEffect(() => {
+    setThread(null);
+    setThreadTexts({});
+    setShowQuoted(false);
+    const conv = p.conversation;
+    if (!conv) return;
+    const fromList = conv.listMessages.filter((m) => !sameMessage(m, header));
+    let alive = true;
+    AnecttaMail.fetchThread({ account: p.account, folders: conv.folders, ids: threadSearchIds(header), limit: 30 })
+      .then(({ messages }) => {
+        if (!alive) return;
+        const found = messages.map((m) => ({ ...m, accountId: p.account.id, folder: m.folder || p.folderPath }));
+        setThread(mergeThread(found, fromList).filter((m) => !sameMessage(m, header)));
+      })
+      .catch(() => {
+        // Sem conexão: mostra ao menos as da lista
+        if (alive) setThread(mergeThread([], fromList));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [header.uid, header.messageId, p.folderPath, p.account.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const earlier = (thread || []).filter((m) => m.date <= header.date);
+  const later = (thread || []).filter((m) => m.date > header.date);
+
+  /** Toque num balão: mostra o texto novo daquela mensagem (sem o histórico citado). */
+  const toggleThreadMessage = async (m: MessageHeader) => {
+    const key = msgKey(m);
+    if (threadTexts[key]) {
+      setThreadTexts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    setThreadTexts((prev) => ({ ...prev, [key]: { loading: true } }));
+    try {
+      const b = await AnecttaMail.fetchBody({ account: p.account, folder: m.folder || p.folderPath, uid: m.uid, markSeen: !m.seen });
+      const text = cleanEmailText({ body: b.text, bodyHtml: b.html }) || '(sem texto novo nesta mensagem)';
+      setThreadTexts((prev) => ({ ...prev, [key]: { text } }));
+      if (!m.seen) {
+        setThread((prev) => (prev ? prev.map((x) => (msgKey(x) === key ? { ...x, seen: true } : x)) : prev));
+        p.onThreadMessageRead(m);
+      }
+    } catch (err) {
+      setThreadTexts((prev) => ({ ...prev, [key]: { error: errorMessage(err, 'Não foi possível abrir esta mensagem.') } }));
+    }
+  };
+
+  const mine = new Set(p.myEmails.map((e) => e.trim().toLowerCase()));
+  const renderBubble = (m: MessageHeader) => {
+    const own = mine.has((m.from.email || '').trim().toLowerCase());
+    const key = msgKey(m);
+    const state = threadTexts[key];
+    return (
+      <div key={key} className={`flex ${own ? 'justify-end' : 'justify-start'}`}>
+        <div
+          role="button"
+          tabIndex={0}
+          aria-expanded={Boolean(state)}
+          onClick={() => void toggleThreadMessage(m)}
+          onKeyDown={(e) => e.key === 'Enter' && void toggleThreadMessage(m)}
+          className={`max-w-[88%] min-w-[45%] text-left rounded-2xl px-3.5 py-2.5 border active:opacity-80 ${
+            own ? 'bg-accent-soft border-transparent rounded-br-md' : 'bg-bg-card border-border-subtle rounded-bl-md'
+          }`}
+        >
+          <span className="flex items-center gap-2 text-[11px] text-text-muted">
+            {!m.seen && <span className="w-1.5 h-1.5 rounded-full bg-accent shrink-0" aria-label="Não lida" />}
+            <span className="font-semibold text-text-secondary truncate">{own ? 'Você' : displayName(m.from)}</span>
+            <span className="flex-1" />
+            <span className="shrink-0">{formatListDate(m.date)}</span>
+          </span>
+          {state?.loading ? (
+            <span className="flex items-center gap-2 mt-1.5 text-xs text-text-muted">
+              <Spinner className="w-3.5 h-3.5" /> Abrindo...
+            </span>
+          ) : state?.text ? (
+            <>
+              <span className="block mt-1 text-sm leading-relaxed whitespace-pre-wrap break-words text-text-primary">{state.text}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  p.onOpenMessage(m);
+                }}
+                className="mt-1.5 text-[11px] font-semibold text-brand-300"
+              >
+                Abrir a mensagem completa
+              </button>
+            </>
+          ) : state?.error ? (
+            <span className="block mt-1 text-xs text-rose-300">{state.error}</span>
+          ) : (
+            <span className="block mt-0.5 text-sm text-text-secondary line-clamp-2">{m.snippet || 'Toque para ver a mensagem'}</span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -156,14 +275,21 @@ export const ReaderScreen: React.FC<Props> = (p) => {
     [body?.html]
   );
 
+  // Na conversa, o histórico citado da mensagem aberta fica escondido (as anteriores já aparecem acima)
+  const quoteInHtml = useMemo(() => Boolean(body?.html && hasHtmlQuote(body.html)), [body?.html]);
+  const textWithoutQuote = useMemo(() => (body?.text ? stripQuotedText(body.text).trimEnd() : ''), [body?.text]);
+  const quoteInText = !body?.html && Boolean(body?.text) && textWithoutQuote.trim() !== (body?.text || '').trim();
+  const canHideQuote = earlier.length > 0 && (quoteInHtml || quoteInText);
+  const hideQuote = canHideQuote && !showQuoted;
+
   // Modo escuro inteligente: só e-mails simples (os elaborados continuam no fundo branco)
   const darkEligible = useMemo(() => Boolean(p.darkEmails && safe && isSimpleEmailHtml(safe.html)), [p.darkEmails, safe]);
   const useDark = darkEligible && !showOriginal;
   const frameDoc = useMemo(() => {
     if (!safe) return '';
     const html = useDark ? adaptHtmlForDark(safe.html) : safe.html;
-    return html.replace(/<head>/i, `<head>${useDark ? FRAME_STYLE_DARK : FRAME_STYLE}`);
-  }, [safe, useDark]);
+    return html.replace(/<head>/i, `<head>${useDark ? FRAME_STYLE_DARK : FRAME_STYLE}${hideQuote ? HIDE_QUOTES_CSS : ''}`);
+  }, [safe, useDark, hideQuote]);
 
   const download = async (att: AttachmentInfo): Promise<ViewerFile | null> => {
     if (att.size > LARGE_DOWNLOAD_BYTES && !p.onWifi && !window.confirm(`Este anexo tem ${formatSize(att.size)}. Baixar pelos dados móveis?`)) {
@@ -460,6 +586,21 @@ export const ReaderScreen: React.FC<Props> = (p) => {
           </div>
         )}
 
+        {p.conversation && thread === null && searchIds.length > 1 && (
+          <p className="mx-4 mb-2 flex items-center gap-2 text-[11px] text-text-muted">
+            <Spinner className="w-3 h-3" /> Buscando a conversa...
+          </p>
+        )}
+        {earlier.length > 0 && (
+          <section className="mx-3 mb-3 space-y-2" aria-label="Mensagens anteriores da conversa">
+            <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">
+              Conversa · {earlier.length} {earlier.length === 1 ? 'mensagem anterior' : 'mensagens anteriores'}
+            </p>
+            {earlier.map(renderBubble)}
+            <p className="px-1 pt-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">Esta mensagem</p>
+          </section>
+        )}
+
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-12 text-sm text-text-muted">
             <Spinner className="w-5 h-5 text-accent" />
@@ -497,8 +638,20 @@ export const ReaderScreen: React.FC<Props> = (p) => {
           </>
         ) : (
           <pre className="mx-4 mb-4 whitespace-pre-wrap break-words font-sans text-[15px] leading-relaxed text-text-primary">
-            {body?.text || ''}
+            {hideQuote ? textWithoutQuote : body?.text || ''}
           </pre>
+        )}
+
+        {canHideQuote && !loading && (
+          <div className="mx-4 -mt-2 mb-4">
+            <button
+              type="button"
+              onClick={() => setShowQuoted((v) => !v)}
+              className="px-2.5 py-1 rounded-lg border border-border-subtle text-[11px] font-semibold text-text-secondary active:bg-bg-hover"
+            >
+              {showQuoted ? 'Ocultar o histórico citado' : '··· Mostrar o histórico citado'}
+            </button>
+          </div>
         )}
 
         {attachments.length > 0 && (
@@ -536,6 +689,15 @@ export const ReaderScreen: React.FC<Props> = (p) => {
               </div>
             ))}
           </div>
+        )}
+
+        {later.length > 0 && (
+          <section className="mx-3 mb-6 space-y-2" aria-label="Mensagens seguintes da conversa">
+            <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-text-muted">
+              Depois desta · {later.length} {later.length === 1 ? 'mensagem' : 'mensagens'}
+            </p>
+            {later.map(renderBubble)}
+          </section>
         )}
       </article>
 

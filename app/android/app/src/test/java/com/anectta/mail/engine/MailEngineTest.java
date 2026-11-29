@@ -518,6 +518,55 @@ public class MailEngineTest {
         assertEquals(null, engine.fetchHeaderByUid(account(), "INBOX", 999999));
     }
 
+    private void deliverReply(String subject, String messageId, String inReplyTo, String references) throws Exception {
+        MimeMessage m = new MimeMessage(Session.getInstance(new Properties())) {
+            @Override
+            protected void updateMessageID() throws jakarta.mail.MessagingException {
+                setHeader("Message-ID", messageId);
+            }
+        };
+        m.setFrom(new InternetAddress("cliente@empresa.test", "Cliente Exemplo", "UTF-8"));
+        m.setRecipients(Message.RecipientType.TO, USER);
+        m.setSubject(subject, "UTF-8");
+        if (inReplyTo != null) m.setHeader("In-Reply-To", inReplyTo);
+        if (references != null) m.setHeader("References", references);
+        m.setText("texto de " + subject, "UTF-8");
+        deliver(m);
+    }
+
+    @Test
+    public void conversaEmVariasPastas() throws Exception {
+        // Você escreveu (fica em Enviados); o cliente respondeu duas vezes (Entrada)
+        OutgoingMessage out = new OutgoingMessage();
+        out.to = Collections.singletonList("cliente@empresa.test");
+        out.subject = "Proposta comercial";
+        out.text = "Segue a proposta.";
+        SendResult sent = engine.send(account(), out);
+        String original = sent.messageId;
+
+        // Datas em segundos diferentes (a data de chegada do IMAP tem precisão de segundos)
+        Thread.sleep(1100);
+        deliverReply("Re: Proposta comercial", "<r1@empresa.test>", original, original);
+        Thread.sleep(1100);
+        deliverReply("Re: Proposta comercial", "<r2@empresa.test>", "<r1@empresa.test>", original + " <r1@empresa.test>");
+        deliverText("Assunto sem relação", "outro");
+
+        // Abrindo a última resposta: acha a original em Enviados e a primeira resposta na Entrada
+        List<MessageHeader> thread = engine.fetchThread(account(), Arrays.asList("INBOX", "Itens Enviados", "Arquivo"),
+                Arrays.asList("<r2@empresa.test>", original, "<r1@empresa.test>"), 40);
+        assertEquals(3, thread.size());
+        assertEquals("Itens Enviados", thread.get(0).folder);
+        assertEquals("Proposta comercial", thread.get(0).subject);
+        assertEquals("INBOX", thread.get(1).folder);
+        assertEquals("<r1@empresa.test>", thread.get(1).messageId);
+        assertEquals("<r2@empresa.test>", thread.get(2).messageId);
+
+        // Pasta que não existe é ignorada; sem identificadores, nada volta
+        assertEquals(3, engine.fetchThread(account(), Arrays.asList("INBOX", "Itens Enviados", "Nao Existe"),
+                Collections.singletonList(original), 40).size());
+        assertTrue(engine.fetchThread(account(), Collections.singletonList("INBOX"), Collections.<String>emptyList(), 40).isEmpty());
+    }
+
     @Test
     public void semDestinatarioNaoEnvia() {
         try {

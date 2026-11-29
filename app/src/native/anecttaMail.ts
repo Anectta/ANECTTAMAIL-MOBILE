@@ -125,6 +125,8 @@ export interface AnecttaMailPlugin {
   openNotificationSettings(): Promise<void>;
   /** Cabeçalho de uma mensagem pelo UID (ao tocar num aviso). */
   fetchHeader(options: { account: AccountPayload; folder: string; uid: number }): Promise<{ header?: MessageHeader | null }>;
+  /** Mensagens da mesma conversa nas pastas indicadas (cada uma diz de que pasta veio). */
+  fetchThread(options: { account: AccountPayload; folders: string[]; ids: string[]; limit?: number }): Promise<{ messages: MessageHeader[] }>;
   addListener(event: 'notificationOpened', listener: (data: NotificationOpened) => void): Promise<PluginListenerHandle>;
 }
 

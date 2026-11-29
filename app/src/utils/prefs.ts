@@ -13,6 +13,8 @@ export interface AppPrefs {
   theme: ThemeChoice;
   /** No tema escuro, e-mails simples aparecem na cor do tema (os elaborados continuam brancos). */
   smartDarkEmails: boolean;
+  /** Agrupar as trocas de mensagens em conversas (uma linha por conversa na lista). */
+  conversations: boolean;
 }
 
 export const DEFAULT_PREFS: AppPrefs = {
@@ -21,6 +23,7 @@ export const DEFAULT_PREFS: AppPrefs = {
   imagesOnWifi: false,
   theme: 'dark',
   smartDarkEmails: true,
+  conversations: true,
 };
 
 const isSwipeAction = (v: unknown): v is SwipeAction => SWIPE_ACTIONS.includes(v as SwipeAction);
@@ -35,5 +38,6 @@ export function normalizePrefs(raw: unknown): AppPrefs {
     imagesOnWifi: typeof r.imagesOnWifi === 'boolean' ? r.imagesOnWifi : DEFAULT_PREFS.imagesOnWifi,
     theme: isTheme(r.theme) ? r.theme : DEFAULT_PREFS.theme,
     smartDarkEmails: typeof r.smartDarkEmails === 'boolean' ? r.smartDarkEmails : DEFAULT_PREFS.smartDarkEmails,
+    conversations: typeof r.conversations === 'boolean' ? r.conversations : DEFAULT_PREFS.conversations,
   };
 }

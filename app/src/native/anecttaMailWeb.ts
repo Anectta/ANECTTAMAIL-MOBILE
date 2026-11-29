@@ -106,9 +106,20 @@ function demoMailbox(owner: string): Record<string, DemoMessage[]> {
       'Sua fatura no valor de R$ 389,90 vence em 05/12.', 3, { seen: true },
       '<p>Sua fatura no valor de <b>R$ 389,90</b> vence em <b>05/12</b>.</p>' +
         '<p><img src="https://exemplo.com.br/pixel.gif" width="1" height="1"></p>'),
-    make('Rafael Moura', 'rafael@cliente-exemplo.com.br', 'Proposta revisada',
-      'Bom dia! Revisei a proposta e deixei os comentários. Consegue me retornar até amanhã?', 20,
-      { flagged: true }),
+    // Conversa com o Rafael: as mensagens dele ficam na Entrada; as suas, em Enviados
+    make('Rafael Moura', 'rafael@cliente-exemplo.com.br', 'Re: Proposta comercial',
+      'Obrigado! Vou analisar e te retorno ainda esta semana.\n\nEm qua., 25/11/2026 às 10:00, Você escreveu:\n' +
+        '> Olá Rafael, segue a proposta comercial do projeto. Fico à disposição.', 48,
+      { seen: true, messageId: '<prop-2@cliente-exemplo.com.br>', inReplyTo: '<prop-1@anectta.demo>', references: '<prop-1@anectta.demo>' }),
+    make('Rafael Moura', 'rafael@cliente-exemplo.com.br', 'Re: Proposta comercial',
+      'Bom dia! Revisei a proposta e deixei os comentários. Consegue me retornar até amanhã?\n\n' +
+        'Em qui., 26/11/2026 às 18:00, Você escreveu:\n> Combinado, fico no aguardo.', 20,
+      {
+        flagged: true,
+        messageId: '<prop-4@cliente-exemplo.com.br>',
+        inReplyTo: '<prop-3@anectta.demo>',
+        references: '<prop-1@anectta.demo> <prop-2@cliente-exemplo.com.br> <prop-3@anectta.demo>',
+      }),
     make('Equipe de Suporte', 'suporte@servico-exemplo.com', 'Seu chamado #4821 foi respondido',
       'Olá! Seu chamado foi respondido pela nossa equipe.', 30, { seen: true }),
     make('Juliana Prado', 'juliana@exemplo.com.br', 'Fotos do evento',
@@ -132,6 +143,19 @@ function demoMailbox(owner: string): Record<string, DemoMessage[]> {
     INBOX: inbox,
     'Itens Enviados': [
       make('Você', owner, 'Re: Orçamento aprovado', 'Perfeito, vamos seguir com o orçamento.', 5, { seen: true }),
+      make('Você', owner, 'Proposta comercial',
+        'Olá Rafael, segue a proposta comercial do projeto. Fico à disposição.\n\n-- \nEnviado do meu celular', 72,
+        { seen: true, messageId: '<prop-1@anectta.demo>', to: [{ name: 'Rafael Moura', email: 'rafael@cliente-exemplo.com.br' }] }),
+      make('Você', owner, 'Re: Proposta comercial',
+        'Combinado, fico no aguardo.\n\n-- \nEnviado do meu celular\n\nEm qua., 25/11/2026 às 14:00, Rafael Moura escreveu:\n' +
+          '> Obrigado! Vou analisar e te retorno ainda esta semana.', 30,
+        {
+          seen: true,
+          messageId: '<prop-3@anectta.demo>',
+          inReplyTo: '<prop-2@cliente-exemplo.com.br>',
+          references: '<prop-1@anectta.demo> <prop-2@cliente-exemplo.com.br>',
+          to: [{ name: 'Rafael Moura', email: 'rafael@cliente-exemplo.com.br' }],
+        }),
     ],
     Rascunhos: [],
     Arquivo: [
@@ -435,6 +459,27 @@ export class AnecttaMailWeb extends WebPlugin implements AnecttaMailPlugin {
 
   async openNotificationSettings(): Promise<void> {
     throw new Error('No celular, este botão abre os ajustes de notificação do Android (demonstração).');
+  }
+
+  async fetchThread(o: {
+    account: AccountPayload;
+    folders: string[];
+    ids: string[];
+    limit?: number;
+  }): Promise<{ messages: MessageHeader[] }> {
+    await this.delay();
+    const ids = o.ids.map((x) => x.trim()).filter(Boolean);
+    const b = this.box(o.account);
+    const out: MessageHeader[] = [];
+    for (const folder of new Set(o.folders)) {
+      for (const m of b[folder] || []) {
+        const h = m.header;
+        const refs = `${h.inReplyTo} ${h.references}`;
+        if (ids.includes(h.messageId) || ids.some((id) => refs.includes(id))) out.push({ ...h, folder });
+      }
+    }
+    out.sort((x, y) => x.date - y.date);
+    return { messages: out.slice(-(o.limit || 40)) };
   }
 
   async fetchHeader(o: { account: AccountPayload; folder: string; uid: number }): Promise<{ header?: MessageHeader | null }> {

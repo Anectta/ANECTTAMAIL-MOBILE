@@ -55,6 +55,8 @@ public final class MailModels {
         public boolean answered;
         public boolean hasAttachments;
         public int size;
+        /** Pasta de onde veio (preenchido só quando a busca percorre várias pastas, ex.: conversa). */
+        public String folder = "";
     }
 
     /** E-mails que chegaram desde a última verificação (para os avisos com o app fechado). */

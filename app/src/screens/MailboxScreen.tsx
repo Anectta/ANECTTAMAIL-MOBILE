@@ -31,6 +31,7 @@ import { displayName, formatListDate } from '@/utils/format';
 import { msgKey } from '@/utils/mailboxModel';
 import type { AppPrefs } from '@/utils/prefs';
 import { effectiveSwipe, type EffectiveSwipe } from '@/utils/swipe';
+import { groupConversations, participantsLabel, singleConversation } from '@/utils/threads';
 
 interface Props {
   accounts: MailAccount[];
@@ -67,7 +68,10 @@ interface Props {
   onSelectUnified: () => void;
   onAddAccount: () => void;
   onOpenSettings: () => void;
-  onOpen: (h: MessageHeader) => void;
+  /** Abre a mensagem (com as demais da conversa dela na lista). */
+  onOpen: (h: MessageHeader, conversation: MessageHeader[]) => void;
+  /** E-mails das suas contas (para mostrar "Você" nas conversas). */
+  myEmails: string[];
   onCompose: () => void;
   onSetSeen: (list: MessageHeader[], seen: boolean) => void;
   onSetFlagged: (list: MessageHeader[], flagged: boolean) => void;
@@ -113,8 +117,14 @@ export const MailboxScreen: React.FC<Props> = (p) => {
     () => filterHeaders(source, filter, p.serverResults ? '' : activeQuery),
     [source, filter, activeQuery, p.serverResults]
   );
+  // Conversas: uma linha por troca de mensagens (ou uma por mensagem, se desligado)
+  const convs = useMemo(
+    () => (p.prefs.conversations ? groupConversations(visible) : visible.map(singleConversation)),
+    [visible, p.prefs.conversations]
+  );
   const selectedList = useMemo(() => visible.filter((h) => selected.has(msgKey(h))), [visible, selected]);
   const selectionMode = selected.size > 0;
+  const selectedCount = convs.filter((c) => c.messages.some((m) => selected.has(msgKey(m)))).length;
   // "Mover" só faz sentido com mensagens de uma conta só (as pastas são de cada conta)
   const selectionAccounts = new Set(selectedList.map((h) => h.accountId));
   const moveAccountId = selectionAccounts.size === 1 ? selectedList[0]?.accountId : undefined;
@@ -175,21 +185,21 @@ export const MailboxScreen: React.FC<Props> = (p) => {
   useBackHandler(drawerOpen, () => setDrawerOpen(false));
   useBackHandler(moveOpen, () => setMoveOpen(false));
 
-  const toggle = (h: MessageHeader) =>
+  const toggleMany = (keys: string[]) =>
     setSelected((prev) => {
       const next = new Set(prev);
-      const key = msgKey(h);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      const all = keys.every((k) => next.has(k));
+      keys.forEach((k) => (all ? next.delete(k) : next.add(k)));
       return next;
     });
 
-  const runSwipe = (eff: EffectiveSwipe | null, h: MessageHeader) => {
+  /** Gesto numa linha (uma mensagem ou a conversa inteira). */
+  const runSwipe = (eff: EffectiveSwipe | null, list: MessageHeader[], unread: boolean, flagged: boolean) => {
     if (!eff) return;
-    if (eff.action === 'archive') p.onArchive([h]);
-    else if (eff.action === 'delete') p.onDelete([h]);
-    else if (eff.action === 'read') p.onSetSeen([h], !h.seen);
-    else p.onSetFlagged([h], !h.flagged);
+    if (eff.action === 'archive') p.onArchive(list);
+    else if (eff.action === 'delete') p.onDelete(list);
+    else if (eff.action === 'read') p.onSetSeen(list, unread);
+    else p.onSetFlagged(list, !flagged);
   };
 
   const batch = (fn: (list: MessageHeader[]) => void) => {
@@ -226,7 +236,7 @@ export const MailboxScreen: React.FC<Props> = (p) => {
             <button type="button" onClick={clearSelection} className={iconBtn} aria-label="Cancelar seleção">
               <X className="w-5 h-5" />
             </button>
-            <span className="flex-1 px-1 text-base font-bold">{selected.size}</span>
+            <span className="flex-1 px-1 text-base font-bold">{selectedCount}</span>
             <button
               type="button"
               onClick={() => batch((l) => p.onSetSeen(l, anyUnread))}
@@ -407,26 +417,46 @@ export const MailboxScreen: React.FC<Props> = (p) => {
           </div>
         ) : (
           <ul>
-            {visible.map((h) => {
+            {convs.map((conv) => {
+              const h = conv.latest;
+              const count = conv.messages.length;
               const person = isSentLike ? h.to[0] || h.from : h.from;
-              const key = msgKey(h);
-              const isSelected = selected.has(key);
-              const ctx = { canArchive: p.canArchiveFor(h), inTrash, seen: h.seen, flagged: h.flagged };
+              const keys = conv.messages.map(msgKey);
+              const isSelected = keys.every((k) => selected.has(k));
+              const unread = conv.unread > 0;
+              const ctx = {
+                canArchive: conv.messages.some(p.canArchiveFor),
+                inTrash,
+                seen: !unread,
+                flagged: conv.flagged,
+              };
               const color = p.unified ? p.accountColorOf(h.accountId) : undefined;
               const right = effectiveSwipe(p.prefs.swipeRight, ctx);
               const left = effectiveSwipe(p.prefs.swipeLeft, ctx);
+              const name =
+                count > 1
+                  ? participantsLabel(conv.messages, p.myEmails)
+                  : isSentLike
+                    ? `Para: ${displayName(person)}`
+                    : displayName(person);
               return (
-                <li key={key} className="border-b border-border-subtle">
+                <li key={conv.key} className="border-b border-border-subtle">
                   <SwipeRow
-                    right={right && swipeVisual(right, h)}
-                    left={left && swipeVisual(left, h)}
+                    right={right && swipeVisual(right, { ...h, seen: !unread })}
+                    left={left && swipeVisual(left, { ...h, seen: !unread })}
                     removesRight={Boolean(right?.removes)}
                     removesLeft={Boolean(left?.removes)}
                     disabled={selectionMode}
                     selected={isSelected}
-                    onSwipe={(side) => runSwipe(side === 'right' ? right : left, h)}
-                    onLongPress={() => setSelected((prev) => new Set(prev).add(key))}
-                    onTap={() => (selectionMode ? toggle(h) : p.onOpen(h))}
+                    onSwipe={(side) => runSwipe(side === 'right' ? right : left, conv.messages, unread, conv.flagged)}
+                    onLongPress={() =>
+                      setSelected((prev) => {
+                        const next = new Set(prev);
+                        keys.forEach((k) => next.add(k));
+                        return next;
+                      })
+                    }
+                    onTap={() => (selectionMode ? toggleMany(keys) : p.onOpen(h, conv.messages))}
                   >
                     <div className="relative flex items-start gap-3 px-4 py-3">
                       {color && (
@@ -445,30 +475,39 @@ export const MailboxScreen: React.FC<Props> = (p) => {
                       )}
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
-                          {!h.seen && <span className="w-2 h-2 rounded-full bg-accent shrink-0" aria-label="Não lida" />}
-                          <span className={`flex-1 truncate text-[15px] ${h.seen ? 'text-text-secondary' : 'font-bold'}`}>
-                            {isSentLike ? `Para: ${displayName(person)}` : displayName(person)}
-                          </span>
-                          <span className={`text-[11px] shrink-0 ${h.seen ? 'text-text-muted' : 'text-accent font-semibold'}`}>
+                          {unread && <span className="w-2 h-2 rounded-full bg-accent shrink-0" aria-label="Não lida" />}
+                          <span className={`min-w-0 truncate text-[15px] ${unread ? 'font-bold' : 'text-text-secondary'}`}>{name}</span>
+                          {count > 1 && (
+                            <span
+                              className="shrink-0 px-1.5 rounded-md border border-border-subtle text-[11px] font-semibold text-text-secondary"
+                              aria-label={`${count} mensagens na conversa`}
+                            >
+                              {count}
+                            </span>
+                          )}
+                          <span className="flex-1" />
+                          <span className={`text-[11px] shrink-0 ${unread ? 'text-accent font-semibold' : 'text-text-muted'}`}>
                             {formatListDate(h.date)}
                           </span>
                         </div>
                         <div className="flex items-center gap-1.5 mt-0.5">
-                          <p className={`flex-1 truncate text-[13px] ${h.seen ? 'text-text-secondary' : 'font-semibold'}`}>
+                          <p className={`flex-1 truncate text-[13px] ${unread ? 'font-semibold' : 'text-text-secondary'}`}>
                             {h.subject || '(sem assunto)'}
                           </p>
-                          {h.hasAttachments && <Paperclip className="w-3.5 h-3.5 text-text-muted shrink-0" aria-label="Com anexo" />}
+                          {conv.hasAttachments && <Paperclip className="w-3.5 h-3.5 text-text-muted shrink-0" aria-label="Com anexo" />}
                           <button
                             type="button"
                             onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
-                              p.onSetFlagged([h], !h.flagged);
+                              // Conversa com estrela: tira de todas; sem estrela: marca a mais nova
+                              if (conv.flagged) p.onSetFlagged(conv.messages.filter((m) => m.flagged), false);
+                              else p.onSetFlagged([h], true);
                             }}
                             className="p-1 -m-1"
-                            aria-label={h.flagged ? 'Remover estrela' : 'Marcar com estrela'}
+                            aria-label={conv.flagged ? 'Remover estrela' : 'Marcar com estrela'}
                           >
-                            <Star className={`w-4 h-4 ${h.flagged ? 'text-amber-400 fill-amber-400' : 'text-text-muted'}`} />
+                            <Star className={`w-4 h-4 ${conv.flagged ? 'text-amber-400 fill-amber-400' : 'text-text-muted'}`} />
                           </button>
                         </div>
                         {h.snippet && <p className="truncate text-xs text-text-muted mt-0.5">{h.snippet}</p>}

@@ -799,6 +799,23 @@ public class AnecttaMailPlugin extends Plugin {
         openSettings(call, intent);
     }
 
+    /** Mensagens da mesma conversa nas pastas indicadas (da mais antiga para a mais nova). */
+    @PluginMethod
+    public void fetchThread(PluginCall call) {
+        runAsync(call, () -> {
+            List<MailModels.MessageHeader> list = engine.fetchThread(
+                    accountFrom(call),
+                    stringList(call.getData().optJSONArray("folders")),
+                    stringList(call.getData().optJSONArray("ids")),
+                    call.getInt("limit", 40));
+            JSArray msgs = new JSArray();
+            for (MailModels.MessageHeader h : list) msgs.put(headerJson(h));
+            JSObject r = new JSObject();
+            r.put("messages", msgs);
+            return r;
+        });
+    }
+
     /** Cabeçalho de uma mensagem pelo UID (ao tocar num aviso); `null` se ela não existe mais. */
     @PluginMethod
     public void fetchHeader(PluginCall call) {
@@ -848,6 +865,7 @@ public class AnecttaMailPlugin extends Plugin {
         o.put("answered", h.answered);
         o.put("hasAttachments", h.hasAttachments);
         o.put("size", h.size);
+        if (h.folder != null && !h.folder.isEmpty()) o.put("folder", h.folder);
         return o;
     }
 
