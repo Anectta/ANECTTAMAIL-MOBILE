@@ -1,5 +1,24 @@
 package com.anectta.mail.plugin;
 
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
+import android.net.Uri;
+import android.os.Build;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
+
 import com.anectta.mail.engine.MailAccount;
 import com.anectta.mail.engine.MailEngine;
 import com.anectta.mail.engine.MailErrors;
@@ -10,13 +29,21 @@ import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -260,12 +287,353 @@ public class AnecttaMailPlugin extends Plugin {
             out.inReplyTo = m.getString("inReplyTo", "");
             out.references = m.getString("references", "");
             out.saveToSent = m.optBoolean("saveToSent", true);
+            JSONArray atts = m.optJSONArray("attachments");
+            if (atts != null) {
+                for (int i = 0; i < atts.length(); i++) {
+                    JSONObject o = atts.optJSONObject(i);
+                    if (o == null) continue;
+                    MailModels.OutgoingAttachment att = new MailModels.OutgoingAttachment();
+                    // Só arquivos da área privada do app podem ser anexados
+                    att.path = cacheFile(o.optString("path", "")).getAbsolutePath();
+                    att.name = o.optString("name", "");
+                    att.contentType = o.optString("contentType", "");
+                    out.attachments.add(att);
+                }
+            }
             MailModels.SendResult res = engine.send(accountFrom(call), out);
             JSObject r = new JSObject();
             r.put("messageId", res.messageId);
             r.put("savedToSent", res.savedToSent);
             r.put("sentFolder", res.sentFolderPath);
             return r;
+        });
+    }
+
+    // ------------------------------------------------------------------ anexos (arquivos no aparelho)
+
+    /** Anexos recebidos, baixados para abrir (apagados quando o app abre de novo). */
+    private File receivedDir() {
+        return new File(getContext().getCacheDir(), "anexos");
+    }
+
+    /** Arquivos escolhidos para anexar num e-mail (apagados depois do envio). */
+    private File outgoingDir() {
+        return new File(getContext().getCacheDir(), "anexos-envio");
+    }
+
+    /** Só arquivos dentro da área privada do app podem ser lidos, abertos ou anexados. */
+    private File cacheFile(String path) throws MailException {
+        if (path == null || path.isEmpty()) throw new MailException("Arquivo não informado.");
+        try {
+            File f = new File(path).getCanonicalFile();
+            String cache = getContext().getCacheDir().getCanonicalPath() + File.separator;
+            if (!f.getPath().startsWith(cache) || !f.isFile()) throw new MailException("Arquivo não encontrado no aparelho.");
+            return f;
+        } catch (IOException e) {
+            throw new MailException("Arquivo não encontrado no aparelho.");
+        }
+    }
+
+    private static String mimeOf(String declared, String fileName) {
+        if (declared != null && declared.contains("/") && !declared.startsWith("application/octet-stream")) {
+            return declared.toLowerCase(Locale.ROOT);
+        }
+        int dot = fileName == null ? -1 : fileName.lastIndexOf('.');
+        if (dot >= 0) {
+            String guess = MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substring(dot + 1).toLowerCase(Locale.ROOT));
+            if (guess != null) return guess;
+        }
+        return declared != null && declared.contains("/") ? declared : "application/octet-stream";
+    }
+
+    private Uri shareableUri(File f) {
+        return FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) for (File k : kids) deleteTree(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    @PluginMethod
+    public void downloadAttachment(PluginCall call) {
+        runAsync(call, () -> {
+            String name = call.getString("name", "");
+            File f = engine.saveAttachment(
+                    accountFrom(call),
+                    call.getString("folder", "INBOX"),
+                    longOf(call.getData().opt("uid")),
+                    call.getString("partId", ""),
+                    receivedDir(),
+                    name);
+            JSObject r = new JSObject();
+            r.put("path", f.getAbsolutePath());
+            r.put("size", f.length());
+            r.put("name", name == null || name.isEmpty() ? f.getName() : name);
+            return r;
+        });
+    }
+
+    /** Abre o PDF com o leitor do próprio Android (sem biblioteca extra). */
+    private static PdfRenderer openPdf(File f) throws MailException {
+        ParcelFileDescriptor fd;
+        try {
+            fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
+        } catch (IOException e) {
+            throw new MailException("Não foi possível abrir este PDF.");
+        }
+        try {
+            return new PdfRenderer(fd);
+        } catch (SecurityException e) {
+            closeQuietly(fd);
+            throw new MailException("Este PDF é protegido por senha. Use \"Abrir com\" para ver em outro app.");
+        } catch (IOException | RuntimeException e) {
+            closeQuietly(fd);
+            throw new MailException("Não foi possível abrir este PDF. Use \"Abrir com\" para ver em outro app.");
+        }
+    }
+
+    private static void closeQuietly(ParcelFileDescriptor fd) {
+        try {
+            fd.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    @PluginMethod
+    public void pdfInfo(PluginCall call) {
+        runAsync(call, () -> {
+            PdfRenderer renderer = openPdf(cacheFile(call.getString("path", "")));
+            try {
+                JSObject r = new JSObject();
+                r.put("pages", renderer.getPageCount());
+                return r;
+            } finally {
+                renderer.close();
+            }
+        });
+    }
+
+    /** Desenha uma página do PDF como imagem (JPEG) na área privada do app. */
+    @PluginMethod
+    public void renderPdfPage(PluginCall call) {
+        runAsync(call, () -> {
+            File f = cacheFile(call.getString("path", ""));
+            int pageIndex = Math.max(0, call.getInt("page", 0));
+            int width = Math.max(200, Math.min(call.getInt("width", 1080), 2048));
+            PdfRenderer renderer = openPdf(f);
+            try {
+                if (pageIndex >= renderer.getPageCount()) throw new MailException("Página não encontrada.");
+                PdfRenderer.Page page = renderer.openPage(pageIndex);
+                try {
+                    int pw = Math.max(1, page.getWidth());
+                    int ph = Math.max(1, page.getHeight());
+                    int height = Math.max(1, Math.round(width * (float) ph / pw));
+                    if (height > 4096) { // páginas muito compridas: limita a memória usada
+                        height = 4096;
+                        width = Math.max(1, Math.round(4096f * pw / ph));
+                    }
+                    File dir = new File(receivedDir(), "paginas");
+                    if (!dir.isDirectory() && !dir.mkdirs()) throw new MailException("Não foi possível preparar o PDF.");
+                    File out = new File(dir, f.getName() + "_p" + pageIndex + "_w" + width + ".jpg");
+                    if (!out.isFile()) {
+                        Bitmap bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+                        try {
+                            bmp.eraseColor(Color.WHITE);
+                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                            try (OutputStream os = new FileOutputStream(out)) {
+                                bmp.compress(Bitmap.CompressFormat.JPEG, 88, os);
+                            }
+                        } finally {
+                            bmp.recycle();
+                        }
+                    }
+                    JSObject r = new JSObject();
+                    r.put("path", out.getAbsolutePath());
+                    r.put("width", width);
+                    r.put("height", height);
+                    return r;
+                } finally {
+                    page.close();
+                }
+            } finally {
+                renderer.close();
+            }
+        });
+    }
+
+    /** "Abrir com": mostra os apps do celular que abrem este tipo de arquivo. */
+    @PluginMethod
+    public void openWith(PluginCall call) {
+        try {
+            File f = cacheFile(call.getString("path", ""));
+            Uri uri = shareableUri(f);
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(uri, mimeOf(call.getString("contentType", ""), f.getName()));
+            view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(view, "Abrir com");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getActivity().startActivity(chooser);
+            call.resolve();
+        } catch (MailException e) {
+            call.reject(e.getMessage(), "MAIL_ERROR");
+        } catch (ActivityNotFoundException e) {
+            call.reject("Nenhum app deste celular abre este tipo de arquivo.", "NO_APP");
+        } catch (Exception e) {
+            call.reject("Não foi possível abrir o arquivo: " + MailErrors.rootMessage(e), "UNEXPECTED");
+        }
+    }
+
+    /** Compartilhar: salvar no Drive, mandar por outro app etc. */
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        try {
+            File f = cacheFile(call.getString("path", ""));
+            Uri uri = shareableUri(f);
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType(mimeOf(call.getString("contentType", ""), f.getName()));
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.setClipData(ClipData.newRawUri("", uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(send, "Compartilhar");
+            chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getActivity().startActivity(chooser);
+            call.resolve();
+        } catch (MailException e) {
+            call.reject(e.getMessage(), "MAIL_ERROR");
+        } catch (Exception e) {
+            call.reject("Não foi possível compartilhar o arquivo: " + MailErrors.rootMessage(e), "UNEXPECTED");
+        }
+    }
+
+    /** Escolher fotos (seletor de fotos do Android) ou arquivos para anexar. Não pede permissão. */
+    @PluginMethod
+    public void pickFiles(PluginCall call) {
+        boolean photos = "photos".equals(call.getString("kind", "files"));
+        Intent intent;
+        if (photos && Build.VERSION.SDK_INT >= 33) {
+            intent = new Intent(MediaStore.ACTION_PICK_IMAGES);
+            intent.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 10);
+        } else if (photos) {
+            intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("image/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        } else {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.setType("*/*");
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        try {
+            startActivityForResult(call, intent, "pickFilesResult");
+        } catch (ActivityNotFoundException e) {
+            call.reject("O seletor de arquivos do celular não está disponível.", "NO_APP");
+        }
+    }
+
+    @ActivityCallback
+    private void pickFilesResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result.getData();
+        List<Uri> uris = new ArrayList<>();
+        if (result.getResultCode() == Activity.RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+        }
+        // Copiar pode demorar (arquivos grandes): fora da tela, na fila de rede/arquivos
+        runAsync(call, () -> copyPicked(uris));
+    }
+
+    private static JSObject fileJson(String path, String name, long size, String type) {
+        JSObject o = new JSObject();
+        o.put("path", path);
+        o.put("name", name);
+        o.put("size", size);
+        o.put("contentType", type);
+        return o;
+    }
+
+    /** Copia os arquivos escolhidos para a área privada do app (o e-mail é montado a partir dela). */
+    private JSObject copyPicked(List<Uri> uris) throws MailException {
+        ContentResolver cr = getContext().getContentResolver();
+        File dir = outgoingDir();
+        if (!uris.isEmpty() && !dir.isDirectory() && !dir.mkdirs()) {
+            throw new MailException("Não foi possível preparar a pasta de anexos.");
+        }
+        JSArray files = new JSArray();
+        JSArray skipped = new JSArray();
+        for (Uri uri : uris) {
+            String name = "anexo";
+            long size = -1;
+            try (Cursor c = cr.query(uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    int ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    int si = c.getColumnIndex(OpenableColumns.SIZE);
+                    if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni);
+                    if (si >= 0 && !c.isNull(si)) size = c.getLong(si);
+                }
+            } catch (Exception ignored) {
+                // sem nome/tamanho: segue com o padrão
+            }
+            String type = mimeOf(cr.getType(uri), name);
+            if (size > MailEngine.MAX_OUTGOING_ATTACHMENTS_BYTES) {
+                skipped.put(fileJson("", name, size, type));
+                continue;
+            }
+            File out = new File(dir, System.currentTimeMillis() + "_" + Math.abs(uri.hashCode()) + "_" + MailEngine.safeFileName(name));
+            long copied = 0;
+            boolean tooBig = false;
+            try (InputStream in = cr.openInputStream(uri); OutputStream os = new FileOutputStream(out)) {
+                if (in == null) throw new IOException("sem conteúdo");
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    copied += n;
+                    if (copied > MailEngine.MAX_OUTGOING_ATTACHMENTS_BYTES) {
+                        tooBig = true;
+                        break;
+                    }
+                    os.write(buf, 0, n);
+                }
+            } catch (IOException | SecurityException e) {
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+                skipped.put(fileJson("", name, size, type));
+                continue;
+            }
+            if (tooBig) {
+                //noinspection ResultOfMethodCallIgnored
+                out.delete();
+                skipped.put(fileJson("", name, copied, type));
+                continue;
+            }
+            files.put(fileJson(out.getAbsolutePath(), name, copied, type));
+        }
+        JSObject r = new JSObject();
+        r.put("files", files);
+        r.put("skipped", skipped);
+        return r;
+    }
+
+    /** Apaga anexos baixados ("received"), escolhidos para envio ("outgoing") ou todos. */
+    @PluginMethod
+    public void clearAttachmentCache(PluginCall call) {
+        String scope = call.getString("scope", "all");
+        runAsync(call, () -> {
+            if (!"outgoing".equals(scope)) deleteTree(receivedDir());
+            if (!"received".equals(scope)) deleteTree(outgoingDir());
+            return null;
         });
     }
 

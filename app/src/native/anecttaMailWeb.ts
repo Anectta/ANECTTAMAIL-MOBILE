@@ -2,12 +2,42 @@ import { WebPlugin } from '@capacitor/core';
 import type { AccountPayload, AnecttaMailPlugin } from './anecttaMail';
 import type {
   HeaderPage,
+  LocalFile,
   MailFolderInfo,
   MessageBody,
   MessageHeader,
   OutgoingMessage,
   SendResult,
 } from '@/types/mail';
+
+/** Imagens de demonstração (SVG), para ver anexos e páginas de PDF no navegador. */
+const svgData = (w: number, h: number, body: string) =>
+  `data:image/svg+xml;charset=utf-8,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${body}</svg>`
+  )}`;
+const escXml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const demoPhoto = () =>
+  svgData(
+    1200,
+    800,
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0ea5e9"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>' +
+      '<rect width="1200" height="800" fill="url(#g)"/><circle cx="930" cy="210" r="110" fill="#fde68a"/>' +
+      '<path d="M0 640 L300 380 L520 600 L760 420 L1200 700 L1200 800 L0 800Z" fill="#0f172a" opacity=".55"/>' +
+      '<text x="60" y="110" font-family="sans-serif" font-size="60" fill="#fff">Foto (demonstração)</text>'
+  );
+
+const demoPdfPage = (page: number, pages: number, name: string) =>
+  svgData(
+    1000,
+    1414,
+    '<rect width="1000" height="1414" fill="#fff"/>' +
+      `<text x="80" y="140" font-family="sans-serif" font-size="42" fill="#0f172a">${escXml(name)}</text>` +
+      `<text x="80" y="205" font-family="sans-serif" font-size="28" fill="#475569">Página ${page} de ${pages} (demonstração)</text>` +
+      Array.from({ length: 14 }, (_, i) => `<rect x="80" y="${290 + i * 70}" width="${840 - (i % 3) * 120}" height="22" rx="6" fill="#e2e8f0"/>`).join('')
+  );
+
+const DEMO_PDF_PAGES = 3;
 
 /**
  * Implementação de demonstração para o navegador (desenvolvimento). Tudo fica em memória;
@@ -82,6 +112,9 @@ function demoMailbox(owner: string): Record<string, DemoMessage[]> {
       'Olá! Seu chamado foi respondido pela nossa equipe.', 30, { seen: true }),
     make('Juliana Prado', 'juliana@exemplo.com.br', 'Fotos do evento',
       'Oi! Seguem as fotos do evento de ontem.', 52, { seen: true, hasAttachments: true }),
+  ];
+  inbox[inbox.length - 1].body.attachments = [
+    { partId: '2', name: 'foto-do-evento.jpg', contentType: 'image/jpeg', size: 245_000, inline: false },
   ];
   for (let i = 1; i <= 30; i += 1) {
     inbox.push(make(`Contato ${i}`, `contato${i}@exemplo.com.br`, `Mensagem antiga ${i}`,
@@ -285,11 +318,72 @@ export class AnecttaMailWeb extends WebPlugin implements AnecttaMailPlugin {
         seen: true,
         flagged: false,
         answered: false,
-        hasAttachments: false,
+        hasAttachments: (o.message.attachments || []).length > 0,
         size: o.message.text.length,
       },
-      body: { uid, text: o.message.text, html: '', attachments: [] },
+      body: {
+        uid,
+        text: o.message.text,
+        html: o.message.html || '',
+        attachments: (o.message.attachments || []).map((a, i) => ({
+          partId: String(i + 2),
+          name: a.name,
+          contentType: a.contentType,
+          size: 0,
+          inline: false,
+        })),
+      },
     });
     return { messageId: `<sent-${uid}@anectta.demo>`, savedToSent: true, sentFolder: 'Itens Enviados' };
+  }
+
+  async downloadAttachment(o: {
+    account: AccountPayload;
+    folder: string;
+    uid: number;
+    partId: string;
+    name: string;
+  }): Promise<{ path: string; size: number; name: string }> {
+    await this.delay();
+    const msg = (this.box(o.account)[o.folder] || []).find((m) => m.header.uid === o.uid);
+    const att = msg?.body.attachments.find((a) => a.partId === o.partId);
+    if (!att) throw new Error('Anexo não encontrado nesta mensagem.');
+    const path = att.contentType.startsWith('image/')
+      ? demoPhoto()
+      : att.contentType === 'application/pdf'
+        ? `demo-pdf:${att.name}`
+        : `demo-file:${att.name}`;
+    return { path, size: att.size, name: att.name };
+  }
+
+  async pdfInfo(): Promise<{ pages: number }> {
+    await this.delay();
+    return { pages: DEMO_PDF_PAGES };
+  }
+
+  async renderPdfPage(o: { path: string; page: number; width: number }): Promise<{ path: string; width: number; height: number }> {
+    await this.delay();
+    return { path: demoPdfPage(o.page + 1, DEMO_PDF_PAGES, o.path.replace(/^demo-pdf:/, '')), width: 1000, height: 1414 };
+  }
+
+  async openWith(): Promise<void> {
+    throw new Error('No celular, este botão abre o arquivo em outro app (demonstração).');
+  }
+
+  async shareFile(): Promise<void> {
+    throw new Error('No celular, este botão compartilha o arquivo (demonstração).');
+  }
+
+  async pickFiles(o: { kind: 'photos' | 'files' }): Promise<{ files: LocalFile[]; skipped: LocalFile[] }> {
+    await this.delay();
+    const file: LocalFile =
+      o.kind === 'photos'
+        ? { path: demoPhoto(), name: 'foto-do-evento.jpg', size: 245_000, contentType: 'image/jpeg' }
+        : { path: 'demo-file:proposta-comercial.pdf', name: 'proposta-comercial.pdf', size: 182_400, contentType: 'application/pdf' };
+    return { files: [file], skipped: [] };
+  }
+
+  async clearAttachmentCache(): Promise<void> {
+    // Na demonstração nada é gravado no aparelho.
   }
 }

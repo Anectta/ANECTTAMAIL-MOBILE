@@ -96,6 +96,17 @@ public final class MailModels {
         public String references = "";
         /** Guarda uma cópia na pasta Enviados (desligar para servidores que já fazem isso sozinhos). */
         public boolean saveToSent = true;
+        /** Arquivos anexados (já copiados para a área privada do app). */
+        public List<OutgoingAttachment> attachments = new ArrayList<>();
+    }
+
+    /** Arquivo anexado a um e-mail que vai ser enviado. */
+    public static final class OutgoingAttachment {
+        /** Caminho do arquivo no aparelho. */
+        public String path = "";
+        /** Nome que o destinatário vê. */
+        public String name = "";
+        public String contentType = "";
     }
 
     public static final class SendResult {

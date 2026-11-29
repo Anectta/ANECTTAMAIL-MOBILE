@@ -4,6 +4,7 @@ import { CapacitorHttp } from '@capacitor/core';
 import {
   Archive,
   ArrowLeft,
+  ChevronRight,
   Forward,
   ImageOff,
   Mail,
@@ -13,18 +14,23 @@ import {
   Reply,
   ReplyAll,
   Send,
+  Share2,
   ShieldCheck,
   Star,
   Trash2,
   X,
 } from 'lucide-react';
+import { AttachmentViewer, type ViewerFile } from '@/components/AttachmentViewer';
 import { Avatar, Spinner } from '@/components/ui';
 import { AnecttaMail, errorMessage, isDemoMode } from '@/native/anecttaMail';
-import type { FolderRole, MailAccount, MessageBody, MessageHeader } from '@/types/mail';
+import { adaptHtmlForDark, isSimpleEmailHtml } from '@/shared/smartDarkEmail';
+import type { AttachmentInfo, FolderRole, MailAccount, MessageBody, MessageHeader } from '@/types/mail';
 import { buildQuickReply, replyGoesElsewhere, replyTarget, type ComposeMode } from '@/utils/compose';
+import { LARGE_DOWNLOAD_BYTES, fileType, isViewable } from '@/utils/files';
 import { displayName, formatAddressList, formatFullDate, formatSize, makeSnippet } from '@/utils/format';
 import { htmlToText, sanitizeEmailHtml } from '@/utils/html';
 import { signatureBlock, type MobileSignature } from '@/utils/signature';
+import { DARK_EMAIL_BG } from '@/utils/theme';
 import { parseListUnsubscribe } from '@/utils/unsubscribe';
 
 interface Props {
@@ -41,6 +47,10 @@ interface Props {
   /** Quando a pessoa já pediu o cancelamento da inscrição deste remetente. */
   unsubscribedAt?: number;
   onUnsubscribed: () => void;
+  /** Tema escuro com o modo escuro inteligente ligado: e-mails simples aparecem na cor do tema. */
+  darkEmails: boolean;
+  /** Conectado por Wi-Fi (anexos grandes fora do Wi-Fi pedem confirmação). */
+  onWifi: boolean;
   notify: (msg: string) => void;
   onBack: () => void;
   onLoaded: (uid: number, patch: Partial<MessageHeader>) => void;
@@ -65,6 +75,18 @@ const FRAME_STYLE = `
     a { color: #2563eb; }
   </style>`;
 
+/** Modo escuro inteligente: o mesmo quadro, na cor do tema escuro (como no Anectta MAIL Desktop). */
+const FRAME_STYLE_DARK = `
+  <style>
+    html, body { margin: 0; padding: 0; background: ${DARK_EMAIL_BG}; color: #e5e7eb; }
+    body { padding: 14px; font: 15px/1.5 -apple-system, Roboto, 'Segoe UI', sans-serif; overflow-wrap: anywhere; }
+    img { max-width: 100% !important; height: auto !important; }
+    img:not([src]) { display: none; }
+    table { max-width: 100% !important; }
+    pre { white-space: pre-wrap; }
+    a { color: #7dd3fc; }
+  </style>`;
+
 const QUICK_REPLY_MAX_HEIGHT = 128;
 
 export const ReaderScreen: React.FC<Props> = (p) => {
@@ -84,6 +106,10 @@ export const ReaderScreen: React.FC<Props> = (p) => {
   const replyRef = useRef<HTMLTextAreaElement>(null);
 
   const [unsubBusy, setUnsubBusy] = useState(false);
+  /** E-mail mostrado como foi enviado (fundo branco), mesmo com o modo escuro inteligente. */
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [viewer, setViewer] = useState<ViewerFile | null>(null);
+  const [opening, setOpening] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,6 +118,8 @@ export const ReaderScreen: React.FC<Props> = (p) => {
     setBody(null);
     setReply('');
     setReplyWithSignature(true);
+    setShowOriginal(false);
+    setViewer(null);
     AnecttaMail.fetchBody({ account: p.account, folder: p.folderPath, uid: header.uid, markSeen: true })
       .then((b) => {
         if (cancelled) return;
@@ -120,6 +148,58 @@ export const ReaderScreen: React.FC<Props> = (p) => {
     () => /<img\b[^>]*\bsrc\s*=\s*["']?\s*(?:https?:)?\/\//i.test(body?.html || ''),
     [body?.html]
   );
+
+  // Modo escuro inteligente: só e-mails simples (os elaborados continuam no fundo branco)
+  const darkEligible = useMemo(() => Boolean(p.darkEmails && safe && isSimpleEmailHtml(safe.html)), [p.darkEmails, safe]);
+  const useDark = darkEligible && !showOriginal;
+  const frameDoc = useMemo(() => {
+    if (!safe) return '';
+    const html = useDark ? adaptHtmlForDark(safe.html) : safe.html;
+    return html.replace(/<head>/i, `<head>${useDark ? FRAME_STYLE_DARK : FRAME_STYLE}`);
+  }, [safe, useDark]);
+
+  const download = async (att: AttachmentInfo): Promise<ViewerFile | null> => {
+    if (att.size > LARGE_DOWNLOAD_BYTES && !p.onWifi && !window.confirm(`Este anexo tem ${formatSize(att.size)}. Baixar pelos dados móveis?`)) {
+      return null;
+    }
+    const f = await AnecttaMail.downloadAttachment({
+      account: p.account,
+      folder: p.folderPath,
+      uid: header.uid,
+      partId: att.partId,
+      name: att.name,
+    });
+    return { path: f.path, name: att.name, size: f.size || att.size, contentType: fileType(att) };
+  };
+
+  /** Toque no anexo: PDF e imagens abrem aqui dentro; os outros tipos, em outro app. */
+  const openAttachment = async (att: AttachmentInfo) => {
+    if (opening) return;
+    setOpening(att.partId);
+    try {
+      const file = await download(att);
+      if (!file) return;
+      if (isViewable(file)) setViewer(file);
+      else await AnecttaMail.openWith({ path: file.path, contentType: file.contentType });
+    } catch (err) {
+      p.notify(errorMessage(err, 'Não foi possível abrir o anexo.'));
+    } finally {
+      setOpening(null);
+    }
+  };
+
+  const shareAttachment = async (att: AttachmentInfo) => {
+    if (opening) return;
+    setOpening(att.partId);
+    try {
+      const file = await download(att);
+      if (file) await AnecttaMail.shareFile({ path: file.path, contentType: file.contentType, name: file.name });
+    } catch (err) {
+      p.notify(errorMessage(err, 'Não foi possível compartilhar o anexo.'));
+    } finally {
+      setOpening(null);
+    }
+  };
 
   const unsubscribe = useMemo(
     () => (p.folderRole === 'junk' ? null : parseListUnsubscribe(body?.listUnsubscribe, body?.listUnsubscribePost)),
@@ -364,16 +444,33 @@ export const ReaderScreen: React.FC<Props> = (p) => {
         ) : error ? (
           <div className="mx-4 px-3.5 py-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-200">{error}</div>
         ) : safe ? (
-          <div className="mx-3 mb-4 rounded-2xl overflow-hidden bg-white">
-            <iframe
-              ref={frameRef}
-              title="Conteúdo do e-mail"
-              sandbox="allow-same-origin"
-              srcDoc={safe.html.replace(/<head>/i, `<head>${FRAME_STYLE}`)}
-              onLoad={onFrameLoad}
-              style={{ width: '100%', height: frameHeight, border: 0, display: 'block' }}
-            />
-          </div>
+          <>
+            {darkEligible && (
+              <div className="mx-3 mb-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowOriginal((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-text-muted active:bg-bg-hover"
+                >
+                  {useDark ? 'Ver original' : 'Ver na cor do tema'}
+                </button>
+              </div>
+            )}
+            <div
+              className={`mx-3 mb-4 rounded-2xl overflow-hidden ${useDark ? 'border border-border-subtle' : 'bg-white'}`}
+              style={useDark ? { backgroundColor: DARK_EMAIL_BG } : undefined}
+            >
+              <iframe
+                key={useDark ? 'escuro' : 'original'}
+                ref={frameRef}
+                title="Conteúdo do e-mail"
+                sandbox="allow-same-origin"
+                srcDoc={frameDoc}
+                onLoad={onFrameLoad}
+                style={{ width: '100%', height: frameHeight, border: 0, display: 'block' }}
+              />
+            </div>
+          </>
         ) : (
           <pre className="mx-4 mb-4 whitespace-pre-wrap break-words font-sans text-[15px] leading-relaxed text-text-primary">
             {body?.text || ''}
@@ -386,16 +483,54 @@ export const ReaderScreen: React.FC<Props> = (p) => {
               {attachments.length === 1 ? '1 anexo' : `${attachments.length} anexos`}
             </p>
             {attachments.map((a) => (
-              <div key={a.partId} className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-bg-card border border-border-subtle">
-                <Paperclip className="w-4 h-4 text-text-muted shrink-0" />
-                <span className="flex-1 truncate text-sm">{a.name}</span>
-                <span className="text-xs text-text-muted shrink-0">{formatSize(a.size)}</span>
+              <div key={a.partId} className="flex items-center rounded-xl bg-bg-card border border-border-subtle">
+                <button
+                  type="button"
+                  onClick={() => void openAttachment(a)}
+                  disabled={Boolean(opening)}
+                  className="flex-1 min-w-0 flex items-center gap-3 pl-3 pr-2 py-2.5 text-left active:bg-bg-hover rounded-l-xl disabled:opacity-70"
+                  aria-label={`Abrir ${a.name}`}
+                >
+                  {opening === a.partId ? (
+                    <Spinner className="w-4 h-4 text-accent shrink-0" />
+                  ) : (
+                    <Paperclip className="w-4 h-4 text-text-muted shrink-0" />
+                  )}
+                  <span className="flex-1 truncate text-sm">{a.name}</span>
+                  <span className="text-xs text-text-muted shrink-0">{formatSize(a.size)}</span>
+                  <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void shareAttachment(a)}
+                  disabled={Boolean(opening)}
+                  className="p-3 border-l border-border-subtle text-text-secondary active:bg-bg-hover rounded-r-xl disabled:opacity-70"
+                  aria-label={`Compartilhar ${a.name}`}
+                >
+                  <Share2 className="w-4 h-4" />
+                </button>
               </div>
             ))}
-            <p className="text-[11px] text-text-muted">Abrir anexos chega na próxima etapa.</p>
           </div>
         )}
       </article>
+
+      {viewer && (
+        <AttachmentViewer
+          file={viewer}
+          onClose={() => setViewer(null)}
+          onOpenWith={() =>
+            void AnecttaMail.openWith({ path: viewer.path, contentType: viewer.contentType }).catch((err) =>
+              p.notify(errorMessage(err, 'Não foi possível abrir em outro app.'))
+            )
+          }
+          onShare={() =>
+            void AnecttaMail.shareFile({ path: viewer.path, contentType: viewer.contentType, name: viewer.name }).catch((err) =>
+              p.notify(errorMessage(err, 'Não foi possível compartilhar.'))
+            )
+          }
+        />
+      )}
 
       <div className="px-3 pt-2 pb-1.5 bg-bg-sidebar border-t border-border-subtle">
         <div className="flex items-end gap-1 rounded-2xl bg-bg-input border border-border-subtle pl-3.5 pr-1 py-1">

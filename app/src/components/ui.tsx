@@ -82,7 +82,7 @@ export const Snackbar: React.FC<{ snack: SnackState | null; onClose: () => void;
               snack.onAction?.();
               onClose();
             }}
-            className="shrink-0 px-3.5 py-2 rounded-xl font-bold text-sky-300 active:bg-white/10"
+            className="shrink-0 px-3.5 py-2 rounded-xl font-bold text-sky-400 active:bg-white/10"
           >
             {snack.actionLabel}
           </button>
@@ -95,6 +95,37 @@ export const Snackbar: React.FC<{ snack: SnackState | null; onClose: () => void;
     </div>
   );
 };
+
+/** Folha inferior com opções (ex.: anexar foto ou arquivo). */
+export const ActionSheet: React.FC<{
+  title?: string;
+  actions: Array<{ label: string; hint?: string; icon: LucideIcon; onPick: () => void }>;
+  onClose: () => void;
+}> = ({ title, actions, onClose }) => (
+  <div className="fixed inset-0 z-[70] flex flex-col justify-end">
+    <button type="button" className="flex-1 bg-black/50" aria-label="Fechar" onClick={onClose} />
+    <div className="rounded-t-3xl bg-bg-sidebar border-t border-border-subtle safe-bottom pb-3">
+      {title && <p className="px-5 pt-4 pb-1 text-sm font-bold">{title}</p>}
+      {actions.map((a) => {
+        const Icon = a.icon;
+        return (
+          <button
+            key={a.label}
+            type="button"
+            onClick={a.onPick}
+            className="w-full flex items-center gap-3 px-5 py-3.5 text-left active:bg-bg-hover"
+          >
+            <Icon className="w-5 h-5 text-brand-400" />
+            <span className="flex-1">
+              <span className="block text-sm">{a.label}</span>
+              {a.hint && <span className="block text-[11px] text-text-muted">{a.hint}</span>}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  </div>
+);
 
 /** Folha inferior para escolher uma pasta (ex.: mover mensagens). */
 export const FolderSheet: React.FC<{

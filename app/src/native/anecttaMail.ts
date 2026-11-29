@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type {
   HeaderPage,
+  LocalFile,
   MailAccount,
   MailFolderInfo,
   MessageBody,
@@ -63,6 +64,27 @@ export interface AnecttaMailPlugin {
     trashFolder?: string;
   }): Promise<void>;
   sendMessage(options: { account: AccountPayload; message: OutgoingMessage }): Promise<SendResult>;
+
+  /** Baixa um anexo para a área privada do app (o caminho volta; o conteúdo não passa pela tela). */
+  downloadAttachment(options: {
+    account: AccountPayload;
+    folder: string;
+    uid: number;
+    partId: string;
+    name: string;
+  }): Promise<{ path: string; size: number; name: string }>;
+  /** Número de páginas de um PDF baixado. */
+  pdfInfo(options: { path: string }): Promise<{ pages: number }>;
+  /** Desenha uma página do PDF como imagem, na largura pedida (em pixels). */
+  renderPdfPage(options: { path: string; page: number; width: number }): Promise<{ path: string; width: number; height: number }>;
+  /** "Abrir com": outro app do celular abre o arquivo. */
+  openWith(options: { path: string; contentType: string }): Promise<void>;
+  /** Compartilhar o arquivo (salvar no Drive, enviar por outro app...). */
+  shareFile(options: { path: string; contentType: string; name: string }): Promise<void>;
+  /** Escolher fotos ou arquivos para anexar (copiados para a área privada do app). */
+  pickFiles(options: { kind: 'photos' | 'files' }): Promise<{ files: LocalFile[]; skipped: LocalFile[] }>;
+  /** Apaga anexos baixados ("received"), escolhidos para envio ("outgoing") ou todos. */
+  clearAttachmentCache(options: { scope: 'received' | 'outgoing' | 'all' }): Promise<void>;
 }
 
 export const AnecttaMail = registerPlugin<AnecttaMailPlugin>('AnecttaMail', {

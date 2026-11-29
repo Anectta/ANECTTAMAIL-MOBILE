@@ -1,15 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Hand, ImageOff, KeyRound, PenLine, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowLeft, Hand, ImageOff, KeyRound, Palette, PenLine, ShieldCheck, Trash2 } from 'lucide-react';
 import { Avatar } from '@/components/ui';
 import type { MailAccount } from '@/types/mail';
 import type { AppPrefs } from '@/utils/prefs';
 import { DEFAULT_SIGNATURE_TEXT, type MobileSignature } from '@/utils/signature';
 import { SWIPE_OPTIONS, type SwipeAction } from '@/utils/swipe';
+import { THEME_OPTIONS, type ResolvedTheme } from '@/utils/theme';
 
 interface Props {
   account: MailAccount;
   accountCount: number;
   prefs: AppPrefs;
+  /** Tema em uso agora (no automático, depende do celular). */
+  resolvedTheme: ResolvedTheme;
   signature: MobileSignature;
   trustedCount: number;
   onChangePrefs: (prefs: AppPrefs) => void;
@@ -109,6 +112,46 @@ export const SettingsScreen: React.FC<Props> = (p) => {
             <p className="text-xs text-text-muted truncate">{account.email}</p>
           </div>
         </div>
+
+        <section className={`${card} space-y-3`}>
+          <p className={sectionTitle}>
+            <Palette className="w-4 h-4" /> Aparência
+          </p>
+          <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Tema do app">
+            {THEME_OPTIONS.map((o) => {
+              const on = p.prefs.theme === o.id;
+              return (
+                <button
+                  key={o.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  onClick={() => p.onChangePrefs({ ...p.prefs, theme: o.id })}
+                  className={`px-2 py-2.5 rounded-xl border text-center ${
+                    on ? 'border-accent bg-accent-soft' : 'border-border-subtle bg-bg-input'
+                  }`}
+                >
+                  <span className={`block text-sm ${on ? 'font-bold text-accent' : ''}`}>{o.label}</span>
+                  <span className="block text-[10px] leading-tight text-text-muted mt-0.5">{o.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-3 text-sm pt-1">
+            <span className="flex-1">Modo escuro inteligente nos e-mails</span>
+            <Toggle
+              label="Modo escuro inteligente nos e-mails"
+              checked={p.prefs.smartDarkEmails}
+              onChange={(smartDarkEmails) => p.onChangePrefs({ ...p.prefs, smartDarkEmails })}
+            />
+          </div>
+          <p className="text-[11px] text-text-muted">
+            No tema escuro, e-mails simples (texto, listas e links) aparecem na cor do tema, melhor para ler à noite.
+            E-mails com layout próprio, como newsletters, bancos e notas fiscais, continuam no fundo branco. Em cada e-mail, o
+            botão “Ver original” volta ao branco.
+            {p.resolvedTheme === 'light' ? ' (Agora o app está no tema claro.)' : ''}
+          </p>
+        </section>
 
         <section className={`${card} space-y-3`}>
           <div className="flex items-center gap-3">

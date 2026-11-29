@@ -6,12 +6,16 @@ import com.anectta.mail.engine.MailModels.FolderInfo;
 import com.anectta.mail.engine.MailModels.HeaderPage;
 import com.anectta.mail.engine.MailModels.MessageBody;
 import com.anectta.mail.engine.MailModels.MessageHeader;
+import com.anectta.mail.engine.MailModels.OutgoingAttachment;
 import com.anectta.mail.engine.MailModels.OutgoingMessage;
 import com.anectta.mail.engine.MailModels.SendResult;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
 import java.util.ArrayList;
@@ -714,6 +718,114 @@ public final class MailEngine {
         return (semi >= 0 ? raw.substring(0, semi) : raw).trim().toLowerCase(Locale.ROOT);
     }
 
+    // ------------------------------------------------------------------ anexos
+
+    /** Maior anexo que o celular baixa para abrir. */
+    public static final long MAX_ATTACHMENT_BYTES = 50L * 1024 * 1024;
+    /** Soma máxima dos anexos de um e-mail enviado (limite da maioria dos provedores). */
+    public static final long MAX_OUTGOING_ATTACHMENTS_BYTES = 25L * 1024 * 1024;
+
+    private static String tooBigMessage(long bytes) {
+        return String.format(Locale.ROOT, "Este anexo tem %.1f MB, acima do limite de 50 MB para abrir no celular.",
+                bytes / 1024.0 / 1024.0).replace('.', ',');
+    }
+
+    /** Nome de arquivo seguro para gravar no aparelho (sem barras, caracteres especiais nem nomes enormes). */
+    public static String safeFileName(String name) {
+        String n = name == null ? "" : name.trim();
+        n = n.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+        if (n.isEmpty() || n.equals(".") || n.equals("..")) n = "anexo";
+        if (n.length() > 120) {
+            int dot = n.lastIndexOf('.');
+            String ext = dot > 0 && n.length() - dot <= 10 ? n.substring(dot) : "";
+            n = n.substring(0, 120 - ext.length()) + ext;
+        }
+        return n;
+    }
+
+    /**
+     * Parte MIME pelo número usado na lista de anexos ("2", "1.3"...), na mesma numeração
+     * do {@link BodyCollector}.
+     */
+    static Part findPart(Message m, String partId) throws MessagingException, IOException, MailException {
+        String id = partId == null ? "" : partId.trim();
+        if (id.isEmpty()) throw new MailException("Anexo não informado.");
+        if (!m.isMimeType("multipart/*")) {
+            if ("1".equals(id)) return m;
+            throw new MailException("Anexo não encontrado nesta mensagem.");
+        }
+        Part current = m;
+        for (String piece : id.split("\\.")) {
+            int index;
+            try {
+                index = Integer.parseInt(piece);
+            } catch (NumberFormatException e) {
+                throw new MailException("Anexo não encontrado nesta mensagem.");
+            }
+            Object content = current.getContent();
+            if (!(content instanceof Multipart)) throw new MailException("Anexo não encontrado nesta mensagem.");
+            Multipart mp = (Multipart) content;
+            if (index < 1 || index > mp.getCount()) throw new MailException("Anexo não encontrado nesta mensagem.");
+            current = mp.getBodyPart(index - 1);
+        }
+        return current;
+    }
+
+    /**
+     * Baixa um anexo para uma pasta do aparelho (a área privada do app) e devolve o arquivo.
+     * O conteúdo vai do servidor direto para o arquivo, em pedaços (não ocupa a memória toda).
+     */
+    public File saveAttachment(MailAccount a, String folderPath, long uid, String partId, File dir, String name)
+            throws MailException {
+        try {
+            return withStore(a, store -> {
+                IMAPFolder folder = (IMAPFolder) store.getFolder(folderPath);
+                folder.open(Folder.READ_ONLY);
+                try {
+                    Message m = folder.getMessageByUID(uid);
+                    if (m == null) {
+                        throw new MailException("Mensagem não encontrada. Ela pode ter sido movida ou excluída em outro aparelho.");
+                    }
+                    Part part = findPart(m, partId);
+                    long declared = Math.max(0, part.getSize());
+                    // O tamanho informado pelo servidor é o codificado (base64 ≈ 4/3 do arquivo)
+                    if (declared / 4L * 3 > MAX_ATTACHMENT_BYTES) throw new MailException(tooBigMessage(declared / 4L * 3));
+                    if (!dir.isDirectory() && !dir.mkdirs()) {
+                        throw new MailException("Não foi possível preparar a pasta de anexos no aparelho.");
+                    }
+                    String base = name == null || name.trim().isEmpty() ? decodeFileName(part.getFileName()) : name;
+                    String fileName = uid + "_" + partId.trim().replace('.', '-') + "_" + safeFileName(base);
+                    File out = new File(dir, fileName);
+                    File tmp = new File(dir, fileName + ".part");
+                    long total = 0;
+                    try (InputStream in = part.getInputStream(); OutputStream os = new FileOutputStream(tmp)) {
+                        byte[] buf = new byte[64 * 1024];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            total += n;
+                            if (total > MAX_ATTACHMENT_BYTES) throw new MailException(tooBigMessage(total));
+                            os.write(buf, 0, n);
+                        }
+                    } catch (MailException | IOException | MessagingException e) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tmp.delete();
+                        throw e;
+                    }
+                    //noinspection ResultOfMethodCallIgnored
+                    out.delete();
+                    if (!tmp.renameTo(out)) throw new MailException("Não foi possível gravar o anexo no aparelho.");
+                    return out;
+                } finally {
+                    closeQuietly(folder, false);
+                }
+            });
+        } catch (MailException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new MailException(MailErrors.describe(e, "IMAP", a.imapHost, a.imapPort), e);
+        }
+    }
+
     // ------------------------------------------------------------------ ações
 
     private static Message[] byUids(IMAPFolder folder, long[] uids) throws MessagingException {
@@ -832,19 +944,47 @@ public final class MailEngine {
             msg.setHeader("X-Mailer", "Anectta MAIL Mobile");
             String text = out.text == null ? "" : out.text;
             String html = out.html == null ? "" : out.html;
+            MimeMultipart alt = null;
             if (!html.isEmpty()) {
-                MimeMultipart alt = new MimeMultipart("alternative");
+                alt = new MimeMultipart("alternative");
                 MimeBodyPart plain = new MimeBodyPart();
                 plain.setText(text, "UTF-8");
                 MimeBodyPart rich = new MimeBodyPart();
                 rich.setText(html, "UTF-8", "html");
                 alt.addBodyPart(plain);
                 alt.addBodyPart(rich);
-                msg.setContent(alt);
+            }
+            if (out.attachments == null || out.attachments.isEmpty()) {
+                if (alt != null) msg.setContent(alt);
+                else msg.setText(text, "UTF-8");
             } else {
-                msg.setText(text, "UTF-8");
+                // Com anexos: "mixed" = corpo (texto/HTML) + um item por arquivo
+                MimeMultipart mixed = new MimeMultipart("mixed");
+                MimeBodyPart main = new MimeBodyPart();
+                if (alt != null) main.setContent(alt);
+                else main.setText(text, "UTF-8");
+                mixed.addBodyPart(main);
+                long total = 0;
+                for (OutgoingAttachment att : out.attachments) {
+                    String label = att.name == null || att.name.trim().isEmpty() ? "anexo" : att.name.trim();
+                    File f = new File(att.path == null ? "" : att.path);
+                    if (!f.isFile()) throw new MailException("O anexo \"" + label + "\" não está mais no aparelho. Anexe de novo.");
+                    total += f.length();
+                    if (total > MAX_OUTGOING_ATTACHMENTS_BYTES) {
+                        throw new MailException("Os anexos passam de 25 MB, o limite da maioria dos provedores de e-mail.");
+                    }
+                    String type = att.contentType == null || !att.contentType.contains("/") ? "application/octet-stream" : att.contentType;
+                    MimeBodyPart filePart = new MimeBodyPart();
+                    filePart.attachFile(f, type, null);
+                    filePart.setFileName(label);
+                    filePart.setDisposition(Part.ATTACHMENT);
+                    mixed.addBodyPart(filePart);
+                }
+                msg.setContent(mixed);
             }
             msg.saveChanges();
+        } catch (MailException e) {
+            throw e;
         } catch (Exception e) {
             throw new MailException("Não foi possível montar a mensagem: " + MailErrors.rootMessage(e), e);
         }

@@ -14,6 +14,8 @@ app/
     hooks/useMailbox.ts     Pastas, lista, carregar mais e ações (lido, estrela, arquivar, excluir)
     screens/                Cadastro de conta, caixa, leitura, escrever, configurações
     services/               Provedores conhecidos e armazenamento local (sem senha)
+    shared/                 Cópias de código do Anectta MAIL Desktop (ex.: modo escuro inteligente);
+                            um teste confere que continuam iguais às do desktop
   android/app/src/main/java/com/anectta/mail/
     engine/                 Motor de e-mail em Java puro (Angus Mail): IMAP/SMTP
     plugin/                 Plugin Capacitor "AnecttaMail" + cofre de senhas (Keystore)

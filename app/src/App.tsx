@@ -5,6 +5,8 @@ import { Snackbar, Spinner, type SnackState } from '@/components/ui';
 import { runBackHandler } from '@/hooks/useBackHandler';
 import { UNDO_MS, useMailbox } from '@/hooks/useMailbox';
 import { useOnWifi } from '@/hooks/useOnWifi';
+import { useTheme } from '@/hooks/useTheme';
+import { AnecttaMail } from '@/native/anecttaMail';
 import { accountStore } from '@/services/accountStore';
 import { flushLeftovers } from '@/services/pendingActions';
 import { prefsStore } from '@/services/prefsStore';
@@ -12,6 +14,7 @@ import type { MailAccount, MessageBody, MessageHeader } from '@/types/mail';
 import { buildDraft, emptyDraft, type ComposeDraft, type ComposeMode } from '@/utils/compose';
 import { DEFAULT_PREFS, type AppPrefs } from '@/utils/prefs';
 import { DEFAULT_SIGNATURE, type MobileSignature } from '@/utils/signature';
+import { readStoredTheme } from '@/utils/theme';
 import { ComposeScreen } from '@/screens/ComposeScreen';
 import { MailboxScreen } from '@/screens/MailboxScreen';
 import { ReaderScreen } from '@/screens/ReaderScreen';
@@ -35,11 +38,13 @@ export const App: React.FC = () => {
   const [reading, setReading] = useState<MessageHeader | null>(null);
   const [draft, setDraft] = useState<ComposeDraft | null>(null);
   const [snack, setSnack] = useState<SnackState | null>(null);
-  const [prefs, setPrefs] = useState<AppPrefs>(DEFAULT_PREFS);
+  // O tema vem do aparelho já na abertura (as demais preferências chegam logo depois)
+  const [prefs, setPrefs] = useState<AppPrefs>(() => ({ ...DEFAULT_PREFS, theme: readStoredTheme(DEFAULT_PREFS.theme) }));
   const [signature, setSignature] = useState<MobileSignature>(DEFAULT_SIGNATURE);
   const [trusted, setTrusted] = useState<string[]>([]);
   const [unsubscribed, setUnsubscribed] = useState<Record<string, number>>({});
   const onWifi = useOnWifi();
+  const resolvedTheme = useTheme(prefs.theme);
 
   const notify = useCallback(
     (message: string) => setSnack({ id: Date.now() + Math.random(), message, duration: 3500 }),
@@ -77,6 +82,8 @@ export const App: React.FC = () => {
     void prefsStore.loadPrefs().then(setPrefs);
     void prefsStore.loadTrustedSenders().then(setTrusted);
     void prefsStore.loadUnsubscribed().then(setUnsubscribed);
+    // Anexos baixados ou escolhidos em outra vez que o app esteve aberto: apagados agora
+    void AnecttaMail.clearAttachmentCache({ scope: 'all' }).catch(() => undefined);
   }, []);
 
   // Assinatura do celular da conta ativa
@@ -191,9 +198,9 @@ export const App: React.FC = () => {
   const openCompose = useCallback(
     (mode: Exclude<ComposeMode, 'new'>, body: MessageBody | null, lead?: string) => {
       if (!reading || !account) return;
-      setDraft(buildDraft(mode, reading, body, account, signature, lead || ''));
+      setDraft(buildDraft(mode, reading, body, account, { sig: signature, lead: lead || '', folder: mailbox.folderPath }));
     },
-    [account, reading, signature]
+    [account, mailbox.folderPath, reading, signature]
   );
 
   // Botão Voltar do Android: fecha o que estiver aberto, na ordem certa.
@@ -203,6 +210,8 @@ export const App: React.FC = () => {
     if (!Capacitor.isNativePlatform()) return;
     const handle = CapApp.addListener('backButton', () => {
       const s = stateRef.current;
+      // Primeiro o que está por cima de tudo (editor, anexo aberto, folhas de opções)
+      if (runBackHandler(true)) return;
       if (s.draft) setDraft(null);
       else if (s.reading) setReading(null);
       else if (runBackHandler()) return;
@@ -245,6 +254,7 @@ export const App: React.FC = () => {
         account={account}
         accountCount={accounts.length}
         prefs={prefs}
+        resolvedTheme={resolvedTheme}
         signature={signature}
         trustedCount={trusted.length}
         onChangePrefs={changePrefs}
@@ -308,6 +318,8 @@ export const App: React.FC = () => {
               onTrustSender={(trust) => trustSender(currentReading.from.email, trust)}
               unsubscribedAt={unsubscribed[senderEmail]}
               onUnsubscribed={() => markUnsubscribed(currentReading.from.email)}
+              darkEmails={resolvedTheme === 'dark' && prefs.smartDarkEmails}
+              onWifi={onWifi}
               notify={notify}
               onBack={() => setReading(null)}
               onLoaded={mailbox.patchHeader}

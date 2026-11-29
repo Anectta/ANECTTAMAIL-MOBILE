@@ -100,6 +100,22 @@ export interface OutgoingMessage {
   html?: string;
   inReplyTo?: string;
   references?: string;
+  attachments?: OutgoingAttachment[];
+}
+
+/** Arquivo anexado a um e-mail que vai ser enviado (já na área privada do app). */
+export interface OutgoingAttachment {
+  path: string;
+  name: string;
+  contentType: string;
+}
+
+/** Arquivo na área privada do app (anexo baixado ou escolhido para anexar). */
+export interface LocalFile {
+  path: string;
+  name: string;
+  size: number;
+  contentType: string;
 }
 
 export interface SendResult {

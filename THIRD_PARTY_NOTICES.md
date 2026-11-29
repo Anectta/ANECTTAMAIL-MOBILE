@@ -14,9 +14,9 @@ O Anectta MAIL Mobile usa os componentes de código aberto abaixo **sem modifica
 
 - Licença: Apache-2.0. Código-fonte: https://github.com/greenmail-mail-test/greenmail
 
-## Vitest (somente nos testes; não vai no app)
+## Vitest e jsdom (somente nos testes; não vão no app)
 
-- Licença: MIT. Código-fonte: https://github.com/vitest-dev/vitest
+- Licença: MIT. Código-fonte: https://github.com/vitest-dev/vitest e https://github.com/jsdom/jsdom
 
 ## Demais dependências do app
 

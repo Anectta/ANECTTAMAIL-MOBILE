@@ -74,3 +74,40 @@ export function sanitizeEmailHtml(raw: string, allowRemoteImages: boolean): Safe
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+
+/** Links aceitos no editor e no que vai no e-mail. */
+const SAFE_LINK = /^(?:https?:|mailto:)/i;
+
+/**
+ * HTML do editor → HTML seguro para enviar: só formatação simples (negrito, itálico, listas,
+ * links http/https/mailto), sem scripts, eventos ou estilos vindos de fora.
+ */
+export function sanitizeComposeHtml(html: string): string {
+  const clean = DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: ['b', 'strong', 'i', 'em', 'u', 'ul', 'ol', 'li', 'a', 'br', 'div', 'p', 'span', 'blockquote'],
+    ALLOWED_ATTR: ['href', 'style'],
+    ALLOWED_URI_REGEXP: SAFE_LINK,
+  });
+  const doc = new DOMParser().parseFromString(`<body>${clean}</body>`, 'text/html');
+  doc.querySelectorAll('a').forEach((a) => {
+    const href = (a.getAttribute('href') || '').trim();
+    if (!SAFE_LINK.test(href)) a.removeAttribute('href');
+  });
+  return doc.body.innerHTML;
+}
+
+/**
+ * HTML da mensagem original para ir no encaminhamento: sem scripts, formulários e pixels de
+ * rastreamento; imagens externas continuam (quem recebe decide se mostra).
+ */
+export function sanitizeForwardHtml(raw: string): string {
+  const clean = DOMPurify.sanitize(raw, {
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'meta', 'link', 'base', 'style'],
+    FORBID_ATTR: ['srcset'],
+  });
+  const doc = new DOMParser().parseFromString(`<body>${clean}</body>`, 'text/html');
+  doc.querySelectorAll('img').forEach((img) => {
+    if (isRemote(img.getAttribute('src') || '') && isTrackingPixel(img)) img.remove();
+  });
+  return doc.body.innerHTML;
+}

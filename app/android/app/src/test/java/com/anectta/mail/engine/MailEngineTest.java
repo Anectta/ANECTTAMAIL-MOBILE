@@ -19,6 +19,7 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import java.io.File;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
@@ -409,6 +410,74 @@ public class MailEngineTest {
 
         MessageBody semLista = engine.fetchBody(account(), "INBOX", bySubject(list, "Sem lista").uid, false);
         assertEquals("", semLista.listUnsubscribe);
+    }
+
+    @Test
+    public void baixaAnexoParaArquivoNoAparelho() throws Exception {
+        deliverRich();
+        MessageHeader h = engine.fetchHeaders(account(), "INBOX", 10, 0).messages.get(0);
+        MailModels.AttachmentInfo pdf = null;
+        for (MailModels.AttachmentInfo a : engine.fetchBody(account(), "INBOX", h.uid, false).attachments) {
+            if (!a.inline) pdf = a;
+        }
+        assertNotNull(pdf);
+
+        File dir = java.nio.file.Files.createTempDirectory("anexos").toFile();
+        File saved = engine.saveAttachment(account(), "INBOX", h.uid, pdf.partId, dir, pdf.name);
+        assertTrue(saved.isFile());
+        assertTrue(saved.getName(), saved.getName().endsWith("fatura-dezembro.pdf"));
+        assertEquals("%PDF-1.4 teste", new String(java.nio.file.Files.readAllBytes(saved.toPath()), "UTF-8"));
+        assertFalse("sem arquivo temporário sobrando", new File(dir, saved.getName() + ".part").exists());
+
+        try {
+            engine.saveAttachment(account(), "INBOX", h.uid, "9", dir, "x");
+            fail("parte inexistente deveria falhar");
+        } catch (MailException e) {
+            assertTrue(e.getMessage().contains("não encontrado"));
+        }
+        assertEquals("a_b_c.pdf", MailEngine.safeFileName("a/b\\c.pdf"));
+        assertEquals("anexo", MailEngine.safeFileName("  "));
+    }
+
+    @Test
+    public void enviaComAnexo() throws Exception {
+        File file = File.createTempFile("relatorio", ".txt");
+        java.nio.file.Files.write(file.toPath(), "conteúdo do relatório".getBytes("UTF-8"));
+
+        OutgoingMessage out = new OutgoingMessage();
+        out.to = Collections.singletonList("cliente@empresa.test");
+        out.subject = "Relatório";
+        out.text = "Segue o relatório.";
+        out.html = "<p>Segue o relatório.</p>";
+        MailModels.OutgoingAttachment att = new MailModels.OutgoingAttachment();
+        att.path = file.getAbsolutePath();
+        att.name = "relatório de vendas.txt";
+        att.contentType = "text/plain";
+        out.attachments.add(att);
+        engine.send(account(), out);
+
+        assertTrue(greenMail.waitForIncomingEmail(5000, 1));
+        MimeMessage received = greenMail.getReceivedMessagesForDomain("empresa.test")[0];
+        assertTrue(received.isMimeType("multipart/mixed"));
+        MimeMultipart mp = (MimeMultipart) received.getContent();
+        assertEquals(2, mp.getCount());
+        assertTrue(mp.getBodyPart(0).isMimeType("multipart/alternative"));
+        assertEquals("relatório de vendas.txt", mp.getBodyPart(1).getFileName());
+        java.io.InputStream in = mp.getBodyPart(1).getInputStream();
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[1024];
+        int n;
+        while ((n = in.read(buf)) != -1) bytes.write(buf, 0, n);
+        assertEquals("conteúdo do relatório", new String(bytes.toByteArray(), "UTF-8").trim());
+
+        // Arquivo que sumiu do aparelho: mensagem clara, nada é enviado
+        att.path = new File(file.getParentFile(), "nao-existe.txt").getAbsolutePath();
+        try {
+            engine.send(account(), out);
+            fail("deveria falhar");
+        } catch (MailException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("não está mais no aparelho"));
+        }
     }
 
     @Test

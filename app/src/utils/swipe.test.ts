@@ -27,10 +27,17 @@ describe('gestos de deslizar', () => {
 
   it('preferências inválidas voltam ao padrão', () => {
     expect(normalizePrefs(null)).toEqual(DEFAULT_PREFS);
-    expect(normalizePrefs({ swipeRight: 'explodir', swipeLeft: 'flag', imagesOnWifi: 'sim' })).toEqual({
+    expect(DEFAULT_PREFS.theme).toBe('dark');
+    expect(DEFAULT_PREFS.smartDarkEmails).toBe(true);
+    expect(
+      normalizePrefs({ swipeRight: 'explodir', swipeLeft: 'flag', imagesOnWifi: 'sim', theme: 'roxo', smartDarkEmails: false })
+    ).toEqual({
       swipeRight: 'archive',
       swipeLeft: 'flag',
       imagesOnWifi: false,
+      theme: 'dark',
+      smartDarkEmails: false,
     });
+    expect(normalizePrefs({ theme: 'system' }).theme).toBe('system');
   });
 });

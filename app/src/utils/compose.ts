@@ -1,9 +1,22 @@
 import type { MailAccount, MailAddress, MessageBody, MessageHeader, OutgoingMessage } from '@/types/mail';
 import { displayName, formatAddressList, formatFullDate } from './format';
-import { escapeHtml, htmlToText } from './html';
+import { escapeHtml, htmlToText, sanitizeForwardHtml } from './html';
+import type { QuoteBlock } from './richText';
 import { composeBody, SIGNATURE_SEPARATOR, type MobileSignature } from './signature';
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
+
+/** Anexo de um e-mail que está sendo escrito. */
+export interface DraftAttachment {
+  id: string;
+  name: string;
+  size: number;
+  contentType: string;
+  /** Arquivo já na área privada do app (escolhido no celular). */
+  path?: string;
+  /** Anexo do e-mail original (encaminhar): é baixado na hora de enviar. */
+  source?: { folder: string; uid: number; partId: string };
+}
 
 export interface ComposeDraft {
   mode: ComposeMode;
@@ -11,11 +24,15 @@ export interface ComposeDraft {
   cc: string;
   bcc: string;
   subject: string;
+  /** Texto inicial do editor: o que já foi escrito + a assinatura do celular. */
   body: string;
+  /** Mensagem original (resposta ou encaminhamento), que vai no fim do e-mail. */
+  quote?: QuoteBlock;
+  attachments?: DraftAttachment[];
   inReplyTo?: string;
   references?: string;
-  /** Onde o cursor começa no corpo (fim do texto já digitado; 0 = antes da assinatura). */
-  caret?: number;
+  /** Linha do editor onde o cursor começa (fim do texto já digitado; 0 = primeira linha). */
+  caretLine?: number;
 }
 
 /** E-mail novo, já com a assinatura do celular (se ligada) abaixo do espaço para escrever. */
@@ -26,6 +43,7 @@ export const emptyDraft = (sig?: MobileSignature | null): ComposeDraft => ({
   bcc: '',
   subject: '',
   body: composeBody('', sig),
+  caretLine: 0,
 });
 
 function withPrefix(subject: string, prefix: 'Re' | 'Enc'): string {
@@ -61,45 +79,69 @@ function threadReferences(header: MessageHeader): string {
   return [header.references, header.messageId].filter(Boolean).join(' ').trim();
 }
 
+const replyIntro = (header: MessageHeader) => `Em ${formatFullDate(header.date)}, ${displayName(header.from)} escreveu:`;
+
 function quotedOriginal(header: MessageHeader, body: MessageBody | null): string {
-  return `\n\nEm ${formatFullDate(header.date)}, ${displayName(header.from)} escreveu:\n${quote(bodyText(body, header))}`;
+  return `\n\n${replyIntro(header)}\n${quote(bodyText(body, header))}`;
 }
 
-function forwardedOriginal(header: MessageHeader, body: MessageBody | null): string {
+function forwardIntro(header: MessageHeader): string {
   return [
-    '',
-    '',
     '---------- Mensagem encaminhada ----------',
     `De: ${formatAddressList([header.from])}`,
     `Data: ${formatFullDate(header.date)}`,
     `Assunto: ${header.subject}`,
     `Para: ${formatAddressList(header.to)}`,
-    '',
-    bodyText(body, header),
   ].join('\n');
 }
 
-/**
- * Monta resposta, responder a todos ou encaminhar a partir da mensagem aberta.
- * `lead` é um texto já escrito (ex.: vindo da resposta rápida).
- */
+export interface DraftOptions {
+  /** Assinatura do celular da conta. */
+  sig?: MobileSignature | null;
+  /** Texto já escrito (ex.: vindo da resposta rápida). */
+  lead?: string;
+  /** Pasta da mensagem original (para encaminhar os anexos dela). */
+  folder?: string;
+}
+
+/** Monta resposta, responder a todos ou encaminhar a partir da mensagem aberta. */
 export function buildDraft(
   mode: Exclude<ComposeMode, 'new'>,
   header: MessageHeader,
   body: MessageBody | null,
   account: MailAccount,
-  sig?: MobileSignature | null,
-  lead = ''
+  opts: DraftOptions = {}
 ): ComposeDraft {
+  const lead = opts.lead || '';
+  const caretLine = lead ? lead.split('\n').length - 1 : 0;
+
   if (mode === 'forward') {
+    const attachments: DraftAttachment[] = opts.folder
+      ? (body?.attachments || [])
+          .filter((a) => !a.inline)
+          .map((a) => ({
+            id: `orig-${a.partId}`,
+            name: a.name,
+            size: a.size,
+            contentType: a.contentType,
+            source: { folder: opts.folder as string, uid: header.uid, partId: a.partId },
+          }))
+      : [];
     return {
       mode,
       to: '',
       cc: '',
       bcc: '',
       subject: withPrefix(header.subject, 'Enc'),
-      body: composeBody(lead, sig, forwardedOriginal(header, body)),
-      caret: lead.length,
+      body: composeBody(lead, opts.sig),
+      quote: {
+        kind: 'forward',
+        intro: forwardIntro(header),
+        text: bodyText(body, header),
+        html: body?.html?.trim() ? sanitizeForwardHtml(body.html) : undefined,
+      },
+      attachments,
+      caretLine,
     };
   }
 
@@ -119,10 +161,11 @@ export function buildDraft(
     cc,
     bcc: '',
     subject: withPrefix(header.subject, 'Re'),
-    body: composeBody(lead, sig, quotedOriginal(header, body)),
+    body: composeBody(lead, opts.sig),
+    quote: { kind: 'reply', intro: replyIntro(header), text: bodyText(body, header) },
     inReplyTo: header.messageId || undefined,
     references: references || undefined,
-    caret: lead.length,
+    caretLine,
   };
 }
 
