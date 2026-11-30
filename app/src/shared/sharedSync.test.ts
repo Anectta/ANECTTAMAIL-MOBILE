@@ -14,6 +14,7 @@ const COPIES: Array<{ local: string; desktop: string }> = [
   { local: 'text/htmlText.ts', desktop: 'src/shared/text/htmlText.ts' },
   { local: 'mailServerDefaults.ts', desktop: 'src/renderer/utils/mailServerDefaults.ts' },
   { local: 'extraMailProviders.ts', desktop: 'src/renderer/utils/extraMailProviders.ts' },
+  { local: 'providerBadges.ts', desktop: 'src/renderer/utils/providerBadges.ts' },
   { local: '../components/BrandLogo.tsx', desktop: 'src/renderer/components/BrandLogo.tsx' },
 ];
 
